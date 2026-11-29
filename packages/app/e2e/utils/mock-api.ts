@@ -87,6 +87,11 @@ export class MockUnauthorized extends Schema.TaggedError<MockUnauthorized>()("Un
   message: Schema.String,
 }) {}
 
+// The server's error for an experimental feature its configuration leaves off, such as artifacts.
+export class MockForbidden extends Schema.TaggedError<MockForbidden>()("ForbiddenError", {
+  message: Schema.String,
+}) {}
+
 // A mutation the scenario did not configure a handler for.
 export class MockUnsupported extends Schema.TaggedError<MockUnsupported>()("MockUnsupported", {
   message: Schema.String,
@@ -196,12 +201,75 @@ const Group = HttpApiGroup.make("mock")
   .add(HttpApiEndpoint.get("configShells", "/api/config/shell", { success: Json }))
   .add(
     HttpApiEndpoint.patch("configUpdate", "/api/experimental/config", {
-      payload: Schema.Struct({ shell: Schema.NullOr(Schema.String) }),
+      payload: Schema.Struct({
+        shell: Schema.optional(Schema.NullOr(Schema.String)),
+        experimental: Schema.optional(
+          Schema.Struct({
+            artifacts: Schema.optional(Schema.NullOr(Schema.Boolean)),
+          }),
+        ),
+      }),
       success: HttpApiSchema.NoContent,
     }),
   )
   .add(HttpApiEndpoint.get("websearchProviders", "/api/websearch/provider", { success: Json }))
   .add(HttpApiEndpoint.get("usageLimits", "/api/experimental/usage/limits", { success: Json }))
+  .add(
+    HttpApiEndpoint.get("artifactsList", "/api/experimental/artifacts", {
+      success: Json,
+      error: MockForbidden.pipe(HttpApiSchema.status(403)),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("artifactsGet", "/api/experimental/artifacts/:artifactID", {
+      params: { artifactID: Schema.String },
+      success: Json,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.delete("artifactsDelete", "/api/experimental/artifacts/:artifactID", {
+      params: { artifactID: Schema.String },
+      success: NoContent,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("artifactsVersions", "/api/experimental/artifacts/:artifactID/versions", {
+      params: { artifactID: Schema.String },
+      success: Json,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("artifactsVersion", "/api/experimental/artifacts/:artifactID/versions/:version", {
+      params: { artifactID: Schema.String, version: Schema.String },
+      success: Json,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("artifactsRestore", "/api/experimental/artifacts/:artifactID/versions/:version/restore", {
+      params: { artifactID: Schema.String, version: Schema.String },
+      payload: JsonPayload,
+      success: Json,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("artifactsView", "/api/experimental/artifacts/:artifactID/view/*", {
+      params: { artifactID: Schema.String },
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("artifactsViewVersion", "/api/experimental/artifacts/:artifactID/versions/:version/view/*", {
+      params: { artifactID: Schema.String, version: Schema.String },
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
   .add(
     HttpApiEndpoint.get("worktreeList", "/api/worktree", {
       query: Schema.Struct({ projectID: Schema.String }),

@@ -17,6 +17,7 @@ import {
   Version,
   VersionContent,
 } from "@opencode/schema/artifact"
+import type { Document, Entry } from "@opencode/schema/config"
 import type { SessionID } from "@opencode/schema/session-id"
 import { Global } from "@opencode/util/global"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -87,8 +88,20 @@ export interface ProviderPrompts {
 
 export class DisabledError extends Schema.TaggedError<DisabledError>()("Artifact.DisabledError", {}) {
   override get message() {
-    return "Artifacts are disabled; set experimental.artifacts in config"
+    return "Artifacts are turned off by experimental.artifacts: false in config"
   }
+}
+
+/**
+ * Forge turns artifacts on unless the highest-priority document that names `experimental.artifacts` sets it to false.
+ * A document whose `experimental` block leaves the flag out does not override a lower one.
+ */
+export function enabledIn(entries: readonly Entry[]) {
+  return (
+    entries.findLast(
+      (entry): entry is Document => entry.type === "document" && entry.info.experimental?.artifacts !== undefined,
+    )?.info.experimental?.artifacts !== false
+  )
 }
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Artifact.NotFoundError", {
@@ -332,8 +345,7 @@ const layer = Layer.effect(
     })
 
     const isEnabled = Effect.fn("Artifact.enabled")(function* () {
-      const entries = yield* config.entries()
-      return Config.latest(entries, "experimental")?.artifacts === true
+      return enabledIn(yield* config.entries())
     })
 
     const requireEnabled = () =>

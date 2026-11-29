@@ -94,6 +94,34 @@ const provider = {
 }
 
 describe("Config", () => {
+  it.live("update changes only the fields it names and removes a field set to null", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        const file = path.join(global, "opencode.jsonc")
+        const read = () => Effect.promise(() => fs.readFile(file, "utf8").then((text) => JSON.parse(text)))
+        return Effect.promise(async () => {
+          await fs.mkdir(project, { recursive: true })
+          await fs.mkdir(global, { recursive: true })
+          await fs.writeFile(file, JSON.stringify({ shell: "/bin/zsh", model: "anthropic/x" }))
+        }).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              yield* config.update!({ experimental: { artifacts: true } })
+              expect(yield* read()).toEqual({ shell: "/bin/zsh", model: "anthropic/x", experimental: { artifacts: true } })
+              yield* config.update!({ shell: null })
+              expect(yield* read()).toEqual({ model: "anthropic/x", experimental: { artifacts: true } })
+              yield* config.update!({ experimental: { artifacts: null } })
+              expect((yield* read()).experimental?.artifacts).toBeUndefined()
+            }).pipe(Effect.provide(testLayer(project, global))),
+          ),
+        )
+      }),
+    ),
+  )
+
   it.live("excludes home-level claude and agents directories when global is disabled", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {

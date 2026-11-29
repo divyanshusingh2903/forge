@@ -14,6 +14,7 @@ import {
   MockNotFound,
   MockPtyFeatureUnsupported,
   MockPtyNotFound,
+  MockForbidden,
   MockServiceUnavailable,
   MockShellNotFound,
   MockUnauthorized,
@@ -44,6 +45,30 @@ export type MockFileContent =
   | string
   | { type?: string; content: string; encoding?: string; mimeType?: string }
   | undefined
+
+export type MockArtifactVersion = {
+  version: number
+  title: string
+  entry: string
+  files: Record<string, string>
+  created?: number
+}
+
+export type MockArtifact = {
+  id: string
+  sessionID: string
+  provider?: string
+  title: string
+  entry?: string
+  versions: MockArtifactVersion[]
+  created?: number
+  updated?: number
+}
+
+export type MockArtifactsConfig = {
+  enabled?: boolean
+  items: MockArtifact[]
+}
 
 export interface MockServerConfig {
   server?: string
@@ -157,6 +182,8 @@ export interface MockServerConfig {
   password?: Resolvable<string>
   // Serves GET /auth/connect/:code: `code` redeems once for `token` (send it as the password); others answer 401.
   pairing?: { code: string; token: string }
+  // Serves the experimental artifacts routes. Without it, listing answers 403 ForbiddenError so the panel stays hidden.
+  artifacts?: MockArtifactsConfig
 }
 
 // The page relays events as opaque values; benchmarks also push their own payloads.
@@ -607,7 +634,85 @@ function mockHandlers(
 ) {
   const noContent = Effect.succeed(HttpApiSchema.NoContent.make())
   const delay = config.messageDelay === undefined ? Effect.void : Effect.sleep(Duration.millis(config.messageDelay))
-  const configEntries = config.configEntries ?? []
+  const configEntries = [...(config.configEntries ?? [])]
+  const artifacts = config.artifacts ? { enabled: config.artifacts.enabled ?? true, items: config.artifacts.items } : undefined
+
+  const artifactInfo = (item: MockArtifact) => {
+    const latest = item.versions.at(-1)
+    const created = item.created ?? item.versions[0]?.created ?? 1_700_000_000_000
+    const updated = item.updated ?? latest?.created ?? created
+
+    return {
+      id: item.id,
+      provider: item.provider ?? "local",
+      sessionID: item.sessionID,
+      title: latest?.title ?? item.title,
+      entry: latest?.entry ?? item.entry ?? "index.html",
+      url: `/api/experimental/artifacts/${encodeURIComponent(item.id)}/view/`,
+      version: latest?.version ?? 1,
+      time: { created, updated },
+    }
+  }
+
+  const requireArtifacts = Effect.suspend(() =>
+    artifacts?.enabled
+      ? Effect.succeed(artifacts)
+      : Effect.fail(new MockForbidden({ message: "Artifacts are turned off by experimental.artifacts: false in config" })),
+  )
+
+  const findArtifact = (id: string) =>
+    requireArtifacts.pipe(
+      Effect.flatMap((store) => {
+        const found = store.items.find((item) => item.id === id)
+
+        return found
+          ? Effect.succeed({ store, item: found })
+          : Effect.fail(new MockNotFound({ message: `Artifact not found: ${id}` }))
+      }),
+    )
+
+  const serveArtifact = (id: string, versionNumber: number | undefined, requestUrl: string) =>
+    findArtifact(id).pipe(
+      Effect.flatMap(({ item }) => {
+        const target =
+          versionNumber === undefined
+            ? item.versions.at(-1)
+            : item.versions.find((entry) => entry.version === versionNumber)
+
+        if (!target) return Effect.fail(new MockNotFound({ message: `Artifact version not found: ${id}` }))
+
+        const prefix =
+          versionNumber === undefined
+            ? `/api/experimental/artifacts/${encodeURIComponent(id)}/view/`
+            : `/api/experimental/artifacts/${encodeURIComponent(id)}/versions/${versionNumber}/view/`
+
+        const pathname = new URL(requestUrl, "http://localhost").pathname
+        const subpath = pathname.startsWith(prefix) ? decodeURIComponent(pathname.slice(prefix.length)) : ""
+        const filePath = subpath || target.entry
+        const content = target.files[filePath]
+
+        if (content === undefined) return Effect.fail(new MockNotFound({ message: `Artifact file not found: ${filePath}` }))
+
+        const contentType = filePath.endsWith(".css")
+          ? "text/css; charset=utf-8"
+          : filePath.endsWith(".js")
+            ? "application/javascript; charset=utf-8"
+            : "text/html; charset=utf-8"
+
+        return Effect.succeed(
+          HttpServerResponse.uint8Array(new TextEncoder().encode(content), {
+            status: 200,
+            contentType,
+            headers: {
+              "access-control-allow-origin": "*",
+              "cache-control": "private, no-cache",
+              "content-security-policy": "sandbox allow-scripts",
+              "x-content-type-options": "nosniff",
+            },
+          }),
+        )
+      }),
+    )
 
   // Without a persistent PTY config the mock is a server with a working daemon and no terminals, since the desktop
   // lists a session's terminals whenever its side panel renders.
@@ -685,6 +790,10 @@ function mockHandlers(
               : new TextEncoder().encode(value?.content ?? ""),
           )
         }),
+      )
+      .handleRaw("artifactsView", (ctx) => serveArtifact(ctx.params.artifactID, undefined, ctx.request.url))
+      .handleRaw("artifactsViewVersion", (ctx) =>
+        serveArtifact(ctx.params.artifactID, Number(ctx.params.version), ctx.request.url),
       )
       // Raw, so a hook's answer can replace the status and body.
       .handleRaw("worktreeCreate", (ctx) =>
@@ -869,10 +978,155 @@ function mockHandlers(
             canonical: projectSeed(config)?.canonical ?? config.directory,
           }),
         configShells: () => Effect.succeed(config.shells ?? []),
-        configUpdate: () => noContent,
+        configUpdate: (ctx) =>
+          Effect.sync(() => {
+            const flag = ctx.payload.experimental?.artifacts
+
+            if (flag === undefined || !artifacts) return
+
+            artifacts.enabled = flag !== false
+
+            const boundary = configEntries.findIndex(
+              (entry) => Predicate.isObject(entry) && "type" in entry && entry.type === "directory",
+            )
+
+            const entry = { type: "document", path: "global", info: { experimental: { artifacts: flag } } }
+
+            if (boundary === -1) configEntries.push(entry)
+
+            if (boundary !== -1) configEntries.splice(boundary, 0, entry)
+
+            state.emit([
+              {
+                id: `evt_config_${Date.now()}`,
+                type: "config.updated",
+                created: Date.now(),
+                data: {},
+              },
+            ])
+          }).pipe(Effect.andThen(noContent)),
         websearchProviders: () => Effect.succeed({ location: location(config), data: [] }),
         // No scenario signs in to an OpenCode Console workspace, so none has usage limits.
         usageLimits: () => Effect.succeed({ location: location(config), data: null }),
+        artifactsList: (ctx) =>
+          requireArtifacts.pipe(
+            Effect.map((store) => {
+              const sessionID = new URL(ctx.request.url, "http://localhost").searchParams.get("sessionID")
+              const filtered = sessionID ? store.items.filter((item) => item.sessionID === sessionID) : store.items
+
+              return {
+                location: location(config, requestDirectory(config, ctx.request)),
+                data: filtered.map(artifactInfo),
+              }
+            }),
+          ),
+        artifactsGet: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.map(({ item }) => {
+              const latest = item.versions.at(-1)
+
+              return {
+                location: location(config, requestDirectory(config, ctx.request)),
+                data: {
+                  info: artifactInfo(item),
+                  files: latest?.files ?? {},
+                },
+              }
+            }),
+          ),
+        artifactsDelete: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.tap(({ store, item }) =>
+              Effect.sync(() => {
+                const index = store.items.indexOf(item)
+
+                if (index !== -1) store.items.splice(index, 1)
+
+                state.emit([
+                  {
+                    id: `evt_art_del_${Date.now()}`,
+                    type: "artifact.item.deleted",
+                    created: Date.now(),
+                    data: { artifactID: item.id, sessionID: item.sessionID },
+                  },
+                ])
+              }),
+            ),
+            Effect.andThen(noContent),
+          ),
+        artifactsVersions: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.map(({ item }) => ({
+              location: location(config, requestDirectory(config, ctx.request)),
+              data: item.versions
+                .map((entry) => ({
+                  version: entry.version,
+                  sessionID: item.sessionID,
+                  title: entry.title,
+                  entry: entry.entry,
+                  time: { created: entry.created ?? item.created ?? 1_700_000_000_000 },
+                }))
+                .toReversed(),
+            })),
+          ),
+        artifactsVersion: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.flatMap(({ item }) => {
+              const found = item.versions.find((entry) => entry.version === Number(ctx.params.version))
+
+              if (!found) return Effect.fail(new MockNotFound({ message: `Version not found: ${ctx.params.version}` }))
+
+              return Effect.succeed({
+                location: location(config, requestDirectory(config, ctx.request)),
+                data: {
+                  version: {
+                    version: found.version,
+                    sessionID: item.sessionID,
+                    title: found.title,
+                    entry: found.entry,
+                    time: { created: found.created ?? item.created ?? 1_700_000_000_000 },
+                  },
+                  files: found.files,
+                },
+              })
+            }),
+          ),
+        artifactsRestore: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.flatMap(({ item }) => {
+              const source = item.versions.find((entry) => entry.version === Number(ctx.params.version))
+
+              if (!source) return Effect.fail(new MockNotFound({ message: `Version not found: ${ctx.params.version}` }))
+
+              const nextVersion = (item.versions.at(-1)?.version ?? 0) + 1
+              const now = Date.now()
+
+              item.versions.push({
+                version: nextVersion,
+                title: source.title,
+                entry: source.entry,
+                files: { ...source.files },
+                created: now,
+              })
+              item.updated = now
+
+              const info = artifactInfo(item)
+
+              state.emit([
+                {
+                  id: `evt_art_restore_${now}`,
+                  type: "artifact.item.updated",
+                  created: now,
+                  data: { artifact: info },
+                },
+              ])
+
+              return Effect.succeed({
+                location: location(config, requestDirectory(config, ctx.request)),
+                data: info,
+              })
+            }),
+          ),
         worktreeList: () =>
           Effect.sync(() => {
             if (config.worktrees) return resolve(config.worktrees)

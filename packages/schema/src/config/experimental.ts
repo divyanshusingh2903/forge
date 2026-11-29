@@ -38,7 +38,7 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
     description: "Enable experimental scheduled tasks that wake a session with a prompt. Defaults to false.",
   }),
   artifacts: Schema.Boolean.pipe(optional).annotate({
-    description: "Enable experimental artifacts backed by pluggable providers. Defaults to false.",
+    description: "Enable experimental artifacts backed by pluggable providers. Defaults to true in Forge; set false to turn them off.",
   }),
   subagent_depth: NonNegativeInt.pipe(optional).annotate({
     description: "Maximum subagent nesting depth. Defaults to 1.",

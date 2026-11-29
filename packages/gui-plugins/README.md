@@ -44,6 +44,17 @@ flowchart LR
   me -- "Ipc: methods, state, events<br/>(schemas over the bridge)" --> we
 ```
 
+## Artifacts (experimental)
+
+The `artifacts` GUI plugin adds an **Artifacts** list tab to the side region and one tab per open artifact. The server's artifact service owns the artifacts (`experimental.artifacts` in Core); the plugin lists the routed session's artifacts and follows `artifact.item.created`, `artifact.item.updated` and `artifact.item.deleted` events, reloading after a reconnect or a `config.updated` event.
+
+- Artifacts are on by default in Forge. A configuration that sets `experimental.artifacts` to `false` turns them off: the list request answers `ForbiddenError`, and the command, the session panel menu item and every tab stay hidden. The **Artifacts** switch in General settings writes the flag to the global configuration of the app's own server (or the first connected server on the web) through `experimental.config.update`.
+- An artifact tab shows the page in an iframe sandboxed with `allow-scripts allow-popups allow-forms allow-modals` and no referrer, served from the sandboxed view route. A local artifact's version picker pins an older version under `/versions/<n>/view/`, and **Restore** publishes that version's files as a new version. The toolbar reloads, switches to the source, copies it, saves it, opens the page in the browser and deletes the artifact.
+- A frame cannot send a password server's credentials, so on such a server (the desktop app's own included) the tab shows the page from its fetched entry file in a sandboxed `srcdoc` frame. Relative assets do not resolve there until the authenticated view lands (#97).
+- On a narrow screen the panel is one view that lists the artifacts and opens one in place, with a back button.
+
+Manual verification: with no `experimental.artifacts` in any configuration, ask the agent for an HTML page, and check that the tab lists it and updates when the agent edits it. Pin version 1, restore it, and check that version 3 shows its content. Delete it and check that its tab closes. Turn the switch off and check that the menu item and tabs go away.
+
 ## Run in terminal (experimental)
 
 Completed shell blocks in assistant responses have a **Run in terminal** action while the terminal plugin is enabled. The action opens the session's active terminal, or creates one. Commands explicitly clicked in the same terminal run in order. Nothing executes just because a response streams, finishes, or remounts.
@@ -788,6 +799,7 @@ export const builtins = compose({
   goal: { ...goal, windowEntry: eager(goalRenderer) },
   plan: { ...plan, windowEntry: eager(planRenderer) },
   "pull-requests": { ...pullRequests, windowEntry: eager(pullRequestsRenderer) },
+  artifacts: { ...artifacts, windowEntry: eager(artifactsRenderer) },
 })
 ```
 

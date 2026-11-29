@@ -5188,7 +5188,10 @@ export type ConfigGetOutput = Array<ConfigEntry>
 
 export type ConfigShellsOutput = Array<ConfigShellOption>
 
-export type ExperimentalConfigUpdateInput = { readonly shell: string | null }
+export type ExperimentalConfigUpdateInput = {
+  readonly shell?: string | null | undefined
+  readonly experimental?: { readonly artifacts?: boolean | null } | undefined
+}
 
 export type ExperimentalConfigUpdateOutput = void
 
