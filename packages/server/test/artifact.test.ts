@@ -73,12 +73,9 @@ export default {
           experimental: { artifacts: true },
         }),
       )
-      await fs.writeFile(
-        path.join(enabledOther, "opencode.json"),
-        JSON.stringify({
-          experimental: { artifacts: true },
-        }),
-      )
+      // Artifacts are on unless a config turns them off; this project leaves the flag out.
+      await fs.writeFile(path.join(enabledOther, "opencode.json"), JSON.stringify({}))
+      await fs.writeFile(path.join(disabled, "opencode.json"), JSON.stringify({ experimental: { artifacts: false } }))
     })
 
     const handler = yield* ServerFetch.make({
@@ -91,7 +88,7 @@ export default {
     const api = client(handler)
 
     yield* Effect.promise(async () => {
-      // Disabled location returns ForbiddenError
+      // A location that turns artifacts off returns ForbiddenError
       await expect(
         api.experimental.artifacts.list({ location: { directory: disabled } }),
       ).rejects.toMatchObject({ _tag: "ForbiddenError" })

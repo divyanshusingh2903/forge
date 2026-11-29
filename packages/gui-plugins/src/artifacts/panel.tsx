@@ -1,0 +1,358 @@
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { Button } from "@opencode/ui/button"
+import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+import { Icon } from "@opencode/ui/icon"
+import { IconButton } from "@opencode/ui/icon-button"
+import { Select } from "@opencode/ui/select"
+import { showToast } from "@opencode/ui/toast"
+import { Tooltip } from "@opencode/ui/tooltip"
+import { createLatest, usePlugin, type DialogHandle, type MountedSession } from "@opencode/plugin/gui"
+import type { ArtifactInfo } from "@opencode/client/promise"
+import type ArtifactsDefinition from "./index"
+
+type Props = {
+  /** `list` for the list tab and the narrow-screen view, `artifact` for one artifact's tab. */
+  view: "list" | "artifact"
+  /** The narrow-screen view, which opens an artifact in place instead of in a tab. */
+  mobile: boolean
+  /** The tab id; the artifact id for an artifact tab. */
+  id: string
+  session: () => MountedSession
+  items: () => readonly ArtifactInfo[]
+  /** The server answered at least once, so a missing artifact is known to be gone. */
+  loaded: () => boolean
+  find: (id: string) => ArtifactInfo | undefined
+  onOpen: (id: string) => void
+  onDeleted: (id: string) => void
+}
+
+/** One tab of the Artifacts panel: the session's list, or one artifact. */
+export default function ArtifactsPane(props: Props) {
+  if (props.view === "artifact") return <ArtifactView {...props} artifactID={props.id} />
+
+  if (!props.mobile) return <ArtifactList {...props} />
+
+  // The narrow-screen view has no tab strip, so it opens an artifact in place with a way back.
+  const [selected, setSelected] = createSignal<string>()
+
+  return (
+    <Show when={selected()} keyed fallback={<ArtifactList {...props} onOpen={setSelected} />}>
+      {(id) => <ArtifactView {...props} artifactID={id} onBack={() => setSelected(undefined)} onDeleted={() => setSelected(undefined)} />}
+    </Show>
+  )
+}
+
+function ArtifactList(props: Props) {
+  const ctx = usePlugin<typeof ArtifactsDefinition>()
+  const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
+
+  return (
+    <div data-component="artifacts-list" data-scrollable class="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3">
+      <Show
+        when={props.items().length > 0}
+        fallback={
+          <Show when={props.loaded()}>
+            <div class="flex flex-col gap-1 py-6 text-center">
+              <p class="text-[13px] [font-weight:530] text-v2-text-text-base">{ctx.t("empty.title")}</p>
+              <p class="text-[12px] text-v2-text-text-muted">{ctx.t("empty.description")}</p>
+            </div>
+          </Show>
+        }
+      >
+        <p class="text-[12px] text-v2-text-text-muted">{ctx.plural("count", props.items().length)}</p>
+        <ul class="flex flex-col gap-1">
+          <For each={props.items()}>
+            {(item) => (
+              <li>
+                <button
+                  type="button"
+                  data-slot="artifacts-row"
+                  class="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-start hover:bg-v2-background-bg-layer-01 focus-visible:bg-v2-background-bg-layer-01"
+                  aria-label={ctx.t("list.open", { title: item.title })}
+                  onClick={() => props.onOpen(item.id)}
+                >
+                  <Icon name="cube" size="small" class="shrink-0 text-v2-text-text-muted" />
+                  <span class="min-w-0 flex-1 truncate text-[13px] text-v2-text-text-base">{item.title}</span>
+                  <span class="shrink-0 text-[12px] text-v2-text-text-muted">
+                    {ctx.t("list.version", { version: item.version })} · {time.format(item.time.updated)}
+                  </span>
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+    </div>
+  )
+}
+
+function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }) {
+  const ctx = usePlugin<typeof ArtifactsDefinition>()
+  const info = () => props.find(props.artifactID)
+  const client = () => props.session().server.client.experimental.artifacts
+  const location = () => ({ directory: props.session().directory })
+  // The version shown; undefined follows the latest, so a republish shows at once.
+  const [pinned, setPinned] = createSignal<number>()
+  const [mode, setMode] = createSignal<"page" | "source">("page")
+  const [reloads, setReloads] = createSignal(0)
+  const [copied, setCopied] = createSignal(false)
+  const [timer, setTimer] = createSignal<ReturnType<typeof setTimeout>>()
+  onCleanup(() => clearTimeout(timer()))
+
+  // Versions are served from this server only for the local provider; another provider's URL is its own.
+  const local = () => info()?.provider === "local"
+  const shown = () => pinned() ?? info()?.version
+  // The frame cannot send a password server's credentials, so its page is shown from the fetched entry file instead.
+  // Relative assets then do not resolve until the authenticated view lands (#97).
+  const inline = () => local() && props.session().server.password !== undefined
+
+  const versions = createLatest(
+    () => (local() ? info()?.version : undefined),
+    (_latest, signal) =>
+      client()
+        .versions({ artifactID: props.artifactID, location: location() }, { signal })
+        .then((result) => result.data.map((item) => item.version)),
+  )
+
+  const src = createMemo(() => {
+    const current = info()
+
+    if (!current) return undefined
+
+    const version = pinned()
+
+    const path =
+      version === undefined
+        ? current.url
+        : `/api/experimental/artifacts/${encodeURIComponent(props.artifactID)}/versions/${version}/view/`
+
+    const base = props.session().server.url
+    const url = new URL(path, base.endsWith("/") ? base : `${base}/`)
+    // A new version or a reload is a new URL, so the frame loads it again; a pinned version stays put.
+    url.searchParams.set("v", `${shown()}.${reloads()}`)
+
+    return url.href
+  })
+
+  const readSource = (signal?: AbortSignal) => {
+    const version = pinned()
+
+    if (version === undefined)
+      return client()
+        .get({ artifactID: props.artifactID, location: location() }, { signal })
+        .then((result) => result.data.files[result.data.info.entry] ?? "")
+
+    return client()
+      .version({ artifactID: props.artifactID, version: String(version), location: location() }, { signal })
+      .then((result) => result.data.files[result.data.version.entry] ?? "")
+  }
+
+  const source = createLatest(
+    () => (mode() === "source" || inline() ? `${shown()}.${reloads()}` : undefined),
+    (_key, signal) => readSource(signal),
+  )
+
+  const fail = (cause: unknown) =>
+    showToast({
+      variant: "error",
+      title: ctx.t("common.requestFailed"),
+      description: cause instanceof Error ? cause.message : String(cause),
+    })
+
+  const copy = () =>
+    readSource()
+      .then((text) => ctx.system.copy(text))
+      .then(() => {
+        setCopied(true)
+        clearTimeout(timer())
+        setTimer(setTimeout(() => setCopied(false), 1500))
+      }, fail)
+
+  const save = () =>
+    readSource().then(
+      (content) => ctx.system.save({ name: `${fileName(info()?.title ?? props.artifactID)}.html`, content }),
+      fail,
+    )
+
+  const restore = (version: number) =>
+    client()
+      .restore({
+        artifactID: props.artifactID,
+        version: String(version),
+        sessionID: props.session().id,
+        location: location(),
+      })
+      .then(() => setPinned(undefined), fail)
+
+  const remove = () =>
+    ctx.dialogs.open((dialog) => (
+      <DeleteDialog
+        title={info()?.title ?? props.artifactID}
+        dialog={dialog}
+        onConfirm={() =>
+          client()
+            .delete({ artifactID: props.artifactID, location: location() })
+            .then(() => {
+              dialog.close()
+              props.onDeleted(props.artifactID)
+            }, fail)
+        }
+      />
+    ))
+
+  return (
+    <div data-component="artifacts-view" class="flex h-full min-h-0 flex-col">
+      <Show
+        when={info()}
+        fallback={
+          <p role="status" class="p-6 text-center text-[13px] text-v2-text-text-muted">
+            {props.loaded() ? ctx.t("view.missing") : ctx.t("view.loading")}
+          </p>
+        }
+      >
+        {(current) => (
+          <>
+            <div
+              data-slot="artifacts-toolbar"
+              class="flex h-10 shrink-0 items-center gap-1 border-b border-v2-border-border-base px-2"
+            >
+              <Show when={props.onBack}>
+                {(back) => (
+                  <ToolbarButton icon="arrow-left" label={ctx.t("view.back")} onClick={back()} />
+                )}
+              </Show>
+              <span class="min-w-0 flex-1 truncate px-1 text-[13px] [font-weight:530] text-v2-text-text-base">
+                {current().title}
+              </span>
+              <Show when={local() && (versions.latest?.length ?? 0) > 1}>
+                <Select
+                  aria-label={ctx.t("view.version")}
+                  options={versions.latest ?? []}
+                  current={shown()}
+                  label={(version) =>
+                    version === current().version
+                      ? ctx.t("view.latest", { version })
+                      : ctx.t("view.older", { version })
+                  }
+                  onSelect={(version) => {
+                    setPinned(version === null || version === current().version ? undefined : version)
+                  }}
+                  valueClass="text-[12px]"
+                />
+              </Show>
+              <ToolbarButton icon="refresh" label={ctx.t("view.reload")} onClick={() => setReloads((value) => value + 1)} />
+              <ToolbarButton
+                icon={mode() === "page" ? "code" : "eye"}
+                label={mode() === "page" ? ctx.t("view.source") : ctx.t("view.preview")}
+                onClick={() => setMode((value) => (value === "page" ? "source" : "page"))}
+              />
+              <ToolbarButton
+                icon={copied() ? "check" : "copy"}
+                label={copied() ? ctx.t("view.copied") : ctx.t("view.copy")}
+                onClick={() => void copy()}
+              />
+              <ToolbarButton icon="download" label={ctx.t("view.save")} onClick={() => void save()} />
+              <ToolbarButton
+                icon="square-arrow-top-right"
+                label={ctx.t("view.openExternal")}
+                onClick={() => {
+                  const url = src()
+
+                  if (url) ctx.system.openExternal(url)
+                }}
+              />
+              <ToolbarButton icon="trash" label={ctx.t("view.delete")} onClick={remove} />
+            </div>
+
+            <Show when={pinned()}>
+              {(version) => (
+                <div class="flex shrink-0 items-center gap-2 border-b border-v2-border-border-base px-3 py-1.5 text-[12px] text-v2-text-text-muted">
+                  <span class="min-w-0 flex-1">
+                    {ctx.t("view.pinned", { version: version(), latest: current().version })}
+                  </span>
+                  <Button size="small" variant="neutral" onClick={() => void restore(version())}>
+                    {ctx.t("view.restore")}
+                  </Button>
+                </div>
+              )}
+            </Show>
+
+            <Show
+              when={mode() === "page"}
+              fallback={
+                <pre
+                  data-scrollable
+                  class="min-h-0 flex-1 overflow-auto p-3 font-[family-name:var(--font-family-mono)] text-[12px] whitespace-pre-wrap text-v2-text-text-base"
+                >
+                  {source.latest ?? ""}
+                </pre>
+              }
+            >
+              <iframe
+                class="block min-h-0 w-full flex-1 border-0 bg-white"
+                title={current().title}
+                src={inline() ? undefined : src()}
+                srcdoc={inline() ? (source.latest ?? "") : undefined}
+                // The page runs as an opaque origin (the server also sends `sandbox allow-scripts` for `src`): no app
+                // storage, cookies or credentialed requests reach it.
+                sandbox="allow-scripts allow-popups allow-forms allow-modals"
+                referrerPolicy="no-referrer"
+              />
+            </Show>
+          </>
+        )}
+      </Show>
+    </div>
+  )
+}
+
+function ToolbarButton(props: {
+  icon: "arrow-left" | "refresh" | "code" | "eye" | "check" | "copy" | "download" | "square-arrow-top-right" | "trash"
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <Tooltip placement="bottom" value={props.label}>
+      <IconButton
+        icon={<Icon name={props.icon} size="small" />}
+        variant="ghost-muted"
+        aria-label={props.label}
+        onClick={() => props.onClick()}
+      />
+    </Tooltip>
+  )
+}
+
+function DeleteDialog(props: { title: string; dialog: DialogHandle; onConfirm: () => void }) {
+  const ctx = usePlugin<typeof ArtifactsDefinition>()
+
+  return (
+    <Dialog fit containerClass="!w-[min(calc(100vw_-_32px),420px)]">
+      <DialogHeader closeLabel={ctx.t("common.close")}>
+        <DialogTitleGroup title={ctx.t("delete.title")} />
+      </DialogHeader>
+      <DialogBody>
+        <p class="px-6 pb-2 text-[13px] text-v2-text-text-base">{ctx.t("delete.description", { title: props.title })}</p>
+      </DialogBody>
+      <DialogFooter>
+        <Button variant="neutral" onClick={() => props.dialog.close()}>
+          {ctx.t("common.cancel")}
+        </Button>
+        <Button variant="danger" onClick={() => props.onConfirm()}>
+          {ctx.t("delete.confirm")}
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  )
+}
+
+/** A file name from an artifact title: letters, digits and dashes. */
+function fileName(title: string) {
+  return (
+    title
+      .normalize("NFKD")
+      .replace(/[^\p{L}\p{N}]+/gu, "-")
+      .replace(/^-+|-+$/g, "")
+      .toLowerCase() || "artifact"
+  )
+}

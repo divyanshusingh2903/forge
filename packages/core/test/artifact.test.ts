@@ -31,17 +31,16 @@ const toolPaths = [
   "opencode.artifact_delete",
 ]
 
-const buildLayer = (artifactsEnabled: boolean, dir: string) => {
-  const entries = artifactsEnabled
-    ? [
-        new Document({
-          type: "document",
-          info: new Info({
-            experimental: new ConfigExperimental.Info({ artifacts: true }),
-          }),
-        }),
-      ]
-    : []
+// Each value is one global document, lowest priority first; undefined is a document whose experimental block leaves
+// the flag out.
+const buildLayer = (artifacts: readonly (boolean | undefined)[], dir: string) => {
+  const entries = artifacts.map(
+    (value) =>
+      new Document({
+        type: "document",
+        info: new Info({ experimental: new ConfigExperimental.Info({ artifacts: value, schedules: true }) }),
+      }),
+  )
   const ref = Location.Ref.make({ directory: AbsolutePath.make(dir) })
   return AppNodeBuilder.build(
     LayerNode.group([
@@ -87,7 +86,17 @@ const callCodeMode = (registry: Tool.Interface, sessionID: Session.ID, name: str
 const it = testEffect(Layer.empty)
 
 describe("experimental.artifacts service and tools", () => {
-  it.live("stays disabled and hides artifact tools when experimental.artifacts is unset", () =>
+  it.live("is on when no document names experimental.artifacts", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-artifact-default-")).path
+      yield* Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        expect(yield* artifacts.enabled()).toBe(true)
+      }).pipe(Effect.provide(buildLayer([undefined], dir)))
+    }),
+  )
+
+  it.live("stays disabled and hides artifact tools when experimental.artifacts is false", () =>
     Effect.gen(function* () {
       const dir = (yield* tmpdirScoped("opencode-artifact-off-")).path
       yield* Effect.gen(function* () {
@@ -108,7 +117,7 @@ describe("experimental.artifacts service and tools", () => {
         for (const name of toolPaths) {
           expect(listed).not.toContain(name)
         }
-      }).pipe(Effect.provide(buildLayer(false, dir)))
+      }).pipe(Effect.provide(buildLayer([false, undefined], dir)))
     }),
   )
 
@@ -213,7 +222,7 @@ describe("experimental.artifacts service and tools", () => {
           })
           .pipe(Effect.flip)
         expect(traversal).toBeInstanceOf(Artifact.InvalidError)
-      }).pipe(Effect.provide(buildLayer(true, dir)))
+      }).pipe(Effect.provide(buildLayer([true], dir)))
     }),
   )
 
@@ -322,7 +331,7 @@ describe("experimental.artifacts service and tools", () => {
         yield* kv.set(key, { ...stored, info: withoutVersion })
         expect((yield* artifacts.info(legacy.id)).version).toBe(1)
         expect((yield* artifacts.update(legacy.id, { files: { "index.html": "<p>new</p>" } })).version).toBe(2)
-      }).pipe(Effect.provide(buildLayer(true, dir)))
+      }).pipe(Effect.provide(buildLayer([true], dir)))
     }),
   )
 })

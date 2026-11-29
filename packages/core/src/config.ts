@@ -469,14 +469,25 @@ export const layer = (options?: Options) =>
           const filepath =
             (yield* Effect.filter(candidates, fs.isFile)).at(-1) ?? path.join(directory, "opencode.jsonc")
           const text = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
+          // Each present field is one edit; `null` removes the key.
+          const edits: readonly (readonly [readonly string[], string | boolean | null | undefined])[] = [
+            [["shell"], patch.shell],
+            [["experimental", "artifacts"], patch.experimental?.artifacts],
+          ]
           const updated = yield* Effect.try({
             try: () =>
-              applyEdits(
-                text,
-                modify(text, ["shell"], patch.shell ?? undefined, {
-                  formattingOptions: { tabSize: 2, insertSpaces: true },
-                }),
-              ),
+              edits
+                .filter((edit) => edit[1] !== undefined)
+                .reduce(
+                  (current, edit) =>
+                    applyEdits(
+                      current,
+                      modify(current, [...edit[0]], edit[1] ?? undefined, {
+                        formattingOptions: { tabSize: 2, insertSpaces: true },
+                      }),
+                    ),
+                  text,
+                ),
             catch: (cause) => new FSUtil.FileSystemError({ method: "config.update", cause }),
           })
           yield* fs.writeWithDirs(filepath, updated.endsWith("\n") ? updated : `${updated}\n`)

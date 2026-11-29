@@ -20390,9 +20390,24 @@
                 "type": "null"
               }
             ]
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "artifacts": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
           }
         },
-        "required": ["shell"],
         "additionalProperties": false
       },
       "Config.Plugin.EntryEncoded": {

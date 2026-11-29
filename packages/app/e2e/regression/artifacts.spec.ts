@@ -1,0 +1,260 @@
+import { expect, test } from "@playwright/test"
+import type { ArtifactID, OpenCodeEvent, SessionID } from "@opencode/client/promise"
+import type { MockArtifact } from "../utils/mock-server"
+import { onMac } from "../utils/platform"
+import { openSession } from "../utils/workspace"
+
+function artifactHtml(heading: string, probe = false) {
+  const script = probe
+    ? `<script>
+const check = (fn) => { try { fn(); return "allowed"; } catch { return "blocked"; } };
+const storage = check(() => window.localStorage.getItem("x"));
+const cookie = check(() => { document.cookie = "a=1"; if (!document.cookie.includes("a=1")) throw new Error("blocked"); });
+const parentDoc = check(() => window.parent.document.title);
+document.getElementById("sandbox").textContent = "storage=" + storage + " cookie=" + cookie + " parent=" + parentDoc;
+</script>`
+    : ""
+
+  return `<!doctype html><html><body><h1>${heading}</h1><p id="sandbox"></p>${script}</body></html>`
+}
+
+function artifactEvent(
+  type: "artifact.item.created" | "artifact.item.updated",
+  item: MockArtifact,
+): OpenCodeEvent {
+  const latest = item.versions.at(-1)!
+  const created = item.created ?? item.versions[0]?.created ?? 1_700_000_000_000
+  const updated = item.updated ?? latest.created ?? created
+
+  return {
+    id: `evt_${item.id}_v${latest.version}`,
+    type,
+    created: updated,
+    data: {
+      artifact: {
+        // SAFETY: test fixture IDs follow the server's prefixed ID format.
+        id: item.id as ArtifactID,
+        provider: item.provider ?? "local",
+        // SAFETY: test fixture session IDs follow the server's prefixed ID format.
+        sessionID: item.sessionID as SessionID,
+        title: latest.title,
+        entry: latest.entry,
+        url: `/api/experimental/artifacts/${encodeURIComponent(item.id)}/view/`,
+        version: latest.version,
+        time: { created, updated },
+      },
+    },
+  }
+}
+
+test("publishes live, renders in a sandboxed iframe, switches and restores versions, reopens closed tabs, and deletes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const items: MockArtifact[] = []
+
+  const workspace = await openSession(page, {
+    name: "Artifacts",
+    artifacts: { items },
+    seed: { panes: { ses_artifacts: { review: true } } },
+  })
+
+  const panel = page.locator("#review-panel")
+  await panel.getByRole("button", { name: /^Artifacts/ }).click()
+  await expect(panel.getByRole("tab", { name: "Artifacts", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(panel.getByText("No artifacts in this session", { exact: true })).toBeVisible()
+
+  // Publishing a new artifact updates the list live without reloading the app.
+  const explainer: MockArtifact = {
+    id: "art_explainer",
+    sessionID: workspace.session.id,
+    title: "Explainer",
+    created: 1_700_000_001_000,
+    updated: 1_700_000_001_000,
+    versions: [
+      {
+        version: 1,
+        title: "Explainer",
+        entry: "index.html",
+        files: { "index.html": artifactHtml("Version 1", true) },
+        created: 1_700_000_001_000,
+      },
+    ],
+  }
+
+  items.push(explainer)
+  await workspace.push([artifactEvent("artifact.item.created", explainer)])
+
+  const row = panel.getByRole("button", { name: "Open Explainer", exact: true })
+  await expect(row).toBeVisible()
+  await expect(row).toContainText("v1")
+  await row.click()
+
+  const artifactTab = panel.getByRole("tab", { name: "Explainer", exact: true })
+  await expect(artifactTab).toHaveAttribute("aria-selected", "true")
+
+  const iframe = panel.locator('iframe[title="Explainer"]')
+  await expect(iframe).toHaveAttribute("sandbox", "allow-scripts allow-popups allow-forms allow-modals")
+  await expect(iframe).toHaveAttribute("referrerpolicy", "no-referrer")
+
+  // Scripts run inside the opaque sandbox while app storage, cookies and parent document stay blocked.
+  const frame = panel.frameLocator('iframe[title="Explainer"]')
+  await expect(frame.getByRole("heading", { name: "Version 1" })).toBeVisible()
+  await expect(frame.locator("#sandbox")).toHaveText("storage=blocked cookie=blocked parent=blocked")
+
+  // Republishing updates the open tab in place without changing the selected tab.
+  explainer.versions.push({
+    version: 2,
+    title: "Explainer",
+    entry: "index.html",
+    files: { "index.html": artifactHtml("Version 2") },
+    created: 1_700_000_002_000,
+  })
+  explainer.updated = 1_700_000_002_000
+  await workspace.push([artifactEvent("artifact.item.updated", explainer)])
+
+  await expect(artifactTab).toHaveAttribute("aria-selected", "true")
+  await expect(frame.getByRole("heading", { name: "Version 2" })).toBeVisible()
+
+  // Choosing version 1 pins it and shows the restore banner; source view shows its HTML.
+  const versionPicker = panel.getByRole("button", { name: "Version" })
+  await expect(versionPicker).toContainText("v2 (latest)")
+  await versionPicker.click()
+  await page.getByRole("option", { name: "v1", exact: true }).click()
+
+  await expect(panel.getByText("You are viewing version 1. The latest is version 2.", { exact: true })).toBeVisible()
+  await expect(frame.getByRole("heading", { name: "Version 1" })).toBeVisible()
+
+  await panel.getByRole("button", { name: "View source", exact: true }).click()
+  await expect(panel.locator("pre")).toContainText("<h1>Version 1</h1>")
+  await panel.getByRole("button", { name: "View page", exact: true }).click()
+  await expect(frame.getByRole("heading", { name: "Version 1" })).toBeVisible()
+
+  // Restoring publishes version 1's files as version 3 and unpins back to latest.
+  await panel.getByRole("button", { name: "Restore this version", exact: true }).click()
+  await expect(panel.getByText("You are viewing version 1.", { exact: false })).toHaveCount(0)
+  await expect(versionPicker).toContainText("v3 (latest)")
+  await expect(frame.getByRole("heading", { name: "Version 1" })).toBeVisible()
+
+  // Closing the artifact tab and pressing Cmd/Ctrl+Shift+T reopens it like other side tabs.
+  const mod = (await onMac(page)) ? "Meta" : "Control"
+  await artifactTab.locator("..").getByRole("button", { name: "Close tab" }).click()
+  await expect(artifactTab).toHaveCount(0)
+  await panel.focus()
+  await page.keyboard.press(`${mod}+Shift+T`)
+  await expect(artifactTab).toHaveAttribute("aria-selected", "true")
+  await expect(frame.getByRole("heading", { name: "Version 1" })).toBeVisible()
+
+  // Deleting removes the artifact, closes its tab, and empties the list.
+  await panel.getByRole("button", { name: "Delete artifact", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByText("Delete this artifact?", { exact: true })).toBeVisible()
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click()
+
+  await expect(artifactTab).toHaveCount(0)
+  await expect(panel.getByText("No artifacts in this session", { exact: true })).toBeVisible()
+})
+
+test("settings switch turns artifacts off and hides the panel, then turns them back on", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+
+  const items: MockArtifact[] = [
+    {
+      id: "art_toggle",
+      sessionID: "ses_artifactsettings",
+      title: "Toggle Demo",
+      versions: [
+        {
+          version: 1,
+          title: "Toggle Demo",
+          entry: "index.html",
+          files: { "index.html": artifactHtml("Toggle Demo") },
+        },
+      ],
+    },
+  ]
+
+  await openSession(page, {
+    name: "ArtifactSettings",
+    artifacts: { items },
+    seed: { panes: { ses_artifactsettings: { review: true } } },
+  })
+
+  const panel = page.locator("#review-panel")
+  await panel.getByRole("button", { name: /^Artifacts/ }).click()
+  await expect(panel.getByRole("button", { name: "Open Toggle Demo", exact: true })).toBeVisible()
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  const toggle = page.getByRole("switch", { name: "Artifacts", exact: true })
+  const toggleControl = page.locator('[data-action="settings-artifacts"] [data-slot="switch-control"]')
+  await expect(toggle).toBeChecked()
+
+  const disableRequest = page.waitForRequest(
+    (request) => request.method() === "PATCH" && new URL(request.url()).pathname === "/api/experimental/config",
+  )
+
+  await toggleControl.click()
+  expect((await disableRequest).postDataJSON()).toEqual({ experimental: { artifacts: false } })
+  await expect(toggle).not.toBeChecked()
+
+  await page.getByRole("button", { name: "Back to app", exact: true }).click()
+
+  // With artifacts off, the Artifacts tab and launcher stay hidden.
+  await expect(panel.getByRole("tab", { name: "Artifacts", exact: true })).toHaveCount(0)
+  const regionToggle = page.getByRole("button", { name: "Toggle review", exact: true })
+
+  if ((await regionToggle.getAttribute("aria-expanded")) === "false") await regionToggle.click()
+  await expect(panel.getByRole("button", { name: /^Artifacts/ })).toHaveCount(0)
+
+  // Turning the switch back on restores the Artifacts launcher.
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  await expect(toggle).not.toBeChecked()
+
+  const enableRequest = page.waitForRequest(
+    (request) => request.method() === "PATCH" && new URL(request.url()).pathname === "/api/experimental/config",
+  )
+
+  await toggleControl.click()
+  expect((await enableRequest).postDataJSON()).toEqual({ experimental: { artifacts: true } })
+  await expect(toggle).toBeChecked()
+
+  await page.getByRole("button", { name: "Back to app", exact: true }).click()
+  await expect(panel.getByRole("tab", { name: "Artifacts", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(panel.getByRole("button", { name: "Open Toggle Demo", exact: true })).toBeVisible()
+})
+
+test("narrow screen opens an artifact in place with a back button", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openSession(page, {
+    name: "ArtifactMobile",
+    artifacts: {
+      items: [
+        {
+          id: "art_mobile",
+          sessionID: "ses_artifactmobile",
+          title: "Mobile Demo",
+          versions: [
+            {
+              version: 1,
+              title: "Mobile Demo",
+              entry: "index.html",
+              files: { "index.html": artifactHtml("Mobile Demo") },
+            },
+          ],
+        },
+      ],
+    },
+  })
+
+  await page
+    .getByRole("tablist", { name: "Session view", exact: true })
+    .getByRole("tab", { name: "Artifacts", exact: true })
+    .click()
+
+  await page.getByRole("button", { name: "Open Mobile Demo", exact: true }).click()
+  const frame = page.frameLocator('iframe[title="Mobile Demo"]')
+  await expect(frame.getByRole("heading", { name: "Mobile Demo" })).toBeVisible()
+
+  await page.getByRole("button", { name: "Back to artifacts", exact: true }).click()
+  await expect(page.getByText("1 artifact", { exact: true })).toBeVisible()
+})
