@@ -211,7 +211,9 @@ const setup: Plugin.Setup<typeof ArtifactsDefinition> = (ctx) => {
           return ctx.t("mobile.title")
         },
         order: 60,
-        kind: "tab" as const,
+        // Promote to a top-level mobile tab once the session has artifacts; keep empty sessions under More.
+        kind: state(session).items.length > 0 ? ("tab" as const) : ("menu" as const),
+        icon: "cube" as const,
       }
     },
     list: (input) =>

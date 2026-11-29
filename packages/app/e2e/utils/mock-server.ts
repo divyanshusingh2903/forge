@@ -182,7 +182,7 @@ export interface MockServerConfig {
   password?: Resolvable<string>
   // Serves GET /auth/connect/:code: `code` redeems once for `token` (send it as the password); others answer 401.
   pairing?: { code: string; token: string }
-  // Serves the experimental artifacts routes. Without it, listing answers 403 ForbiddenError so the panel stays hidden.
+  // Serves the experimental artifacts routes. Defaults to enabled with no items, matching Forge's default config.
   artifacts?: MockArtifactsConfig
 }
 
@@ -634,8 +634,12 @@ function mockHandlers(
 ) {
   const noContent = Effect.succeed(HttpApiSchema.NoContent.make())
   const delay = config.messageDelay === undefined ? Effect.void : Effect.sleep(Duration.millis(config.messageDelay))
-  const configEntries = [...(config.configEntries ?? [])]
-  const artifacts = config.artifacts ? { enabled: config.artifacts.enabled ?? true, items: config.artifacts.items } : undefined
+  const configEntries = config.configEntries ?? []
+
+  const artifacts = {
+    enabled: config.artifacts?.enabled ?? true,
+    items: config.artifacts?.items ?? [],
+  }
 
   const artifactInfo = (item: MockArtifact) => {
     const latest = item.versions.at(-1)
@@ -655,7 +659,7 @@ function mockHandlers(
   }
 
   const requireArtifacts = Effect.suspend(() =>
-    artifacts?.enabled
+    artifacts.enabled
       ? Effect.succeed(artifacts)
       : Effect.fail(new MockForbidden({ message: "Artifacts are turned off by experimental.artifacts: false in config" })),
   )
@@ -982,7 +986,7 @@ function mockHandlers(
           Effect.sync(() => {
             const flag = ctx.payload.experimental?.artifacts
 
-            if (flag === undefined || !artifacts) return
+            if (flag === undefined) return
 
             artifacts.enabled = flag !== false
 
