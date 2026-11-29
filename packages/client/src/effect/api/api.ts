@@ -2615,6 +2615,39 @@ export type ExperimentalArtifactsRestoreOperation<E = never> = (
   input: ExperimentalArtifactsRestoreInput,
 ) => Effect.Effect<ExperimentalArtifactsRestoreOutput, E>
 
+export type ExperimentalArtifactsViewTokenInput = {
+  readonly artifactID: Artifact.ID
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalArtifactsViewTokenOutput = {
+  readonly location: Location.PublicRef
+  readonly data: Artifact.ViewToken
+}
+export type ExperimentalArtifactsViewTokenOperation<E = never> = (
+  input: ExperimentalArtifactsViewTokenInput,
+) => Effect.Effect<ExperimentalArtifactsViewTokenOutput, E>
+
+export type ExperimentalArtifactsViewTokenizedInput = {
+  readonly artifactID: Artifact.ID
+  readonly token: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalArtifactsViewTokenizedOutput = globalThis.Uint8Array
+export type ExperimentalArtifactsViewTokenizedOperation<E = never> = (
+  input: ExperimentalArtifactsViewTokenizedInput,
+) => Effect.Effect<ExperimentalArtifactsViewTokenizedOutput, E>
+
+export type ExperimentalArtifactsViewVersionTokenizedInput = {
+  readonly artifactID: Artifact.ID
+  readonly version: number
+  readonly token: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalArtifactsViewVersionTokenizedOutput = globalThis.Uint8Array
+export type ExperimentalArtifactsViewVersionTokenizedOperation<E = never> = (
+  input: ExperimentalArtifactsViewVersionTokenizedInput,
+) => Effect.Effect<ExperimentalArtifactsViewVersionTokenizedOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly run: ExperimentalPersistentPtyRunOperation<E>
@@ -2648,6 +2681,9 @@ export interface ExperimentalApi<E = never> {
     readonly versions: ExperimentalArtifactsVersionsOperation<E>
     readonly version: ExperimentalArtifactsVersionOperation<E>
     readonly restore: ExperimentalArtifactsRestoreOperation<E>
+    readonly viewToken: ExperimentalArtifactsViewTokenOperation<E>
+    readonly viewTokenized: ExperimentalArtifactsViewTokenizedOperation<E>
+    readonly viewVersionTokenized: ExperimentalArtifactsViewVersionTokenizedOperation<E>
   }
 }
 

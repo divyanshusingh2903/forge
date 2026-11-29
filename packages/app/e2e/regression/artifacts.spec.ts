@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test"
 import type { ArtifactID, OpenCodeEvent, SessionID } from "@opencode/client/promise"
-import type { MockArtifact } from "../utils/mock-server"
+import { REMOTE_SERVER, project, provider, seed, session, sessionHref } from "../utils/app"
+import { mockOpenCodeServer, type MockArtifact } from "../utils/mock-server"
 import { onMac } from "../utils/platform"
+import { APP_READY_TIMEOUT, expectSessionTitle } from "../utils/waits"
 import { openSession } from "../utils/workspace"
 
 function artifactHtml(heading: string, probe = false) {
@@ -257,4 +259,83 @@ test("narrow screen opens an artifact in place with a back button", async ({ pag
 
   await page.getByRole("button", { name: "Back to artifacts", exact: true }).click()
   await expect(page.getByText("1 artifact", { exact: true })).toBeVisible()
+})
+
+test("password-protected server renders multi-file artifacts and pinned versions via scoped view tokens", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const directory = "/remote/protected-artifacts"
+  const sessionID = "ses_protected_artifacts"
+  const password = "secret-password"
+
+  const bundle: MockArtifact = {
+    id: "art_bundle",
+    sessionID,
+    title: "Multi-file App",
+    versions: [
+      {
+        version: 1,
+        title: "Multi-file App",
+        entry: "index.html",
+        files: {
+          "index.html": '<!doctype html><html><body><p id="out"></p><script src="assets/app.js"></script></body></html>',
+          "assets/app.js": 'document.getElementById("out").textContent = "loaded-from-js:v1";',
+        },
+      },
+      {
+        version: 2,
+        title: "Multi-file App",
+        entry: "index.html",
+        files: {
+          "index.html": '<!doctype html><html><body><p id="out"></p><script src="assets/app.js"></script></body></html>',
+          "assets/app.js": 'document.getElementById("out").textContent = "loaded-from-js:v2";',
+        },
+      },
+    ],
+  }
+
+  await mockOpenCodeServer(page, {
+    server: REMOTE_SERVER,
+    directory,
+    project: project({ id: "proj_protected", directory, name: "Protected" }),
+    provider: provider(),
+    sessions: [session({ id: sessionID, directory, projectID: "proj_protected", title: "Protected" })],
+    pageMessages: () => ({ items: [] }),
+    password,
+    artifacts: { items: [bundle] },
+  })
+
+  await seed(page, {
+    panes: { [sessionID]: { review: true } },
+    storage: {
+      "opencode.global.dat:server": {
+        list: [{ type: "http", displayName: "Protected", http: { url: REMOTE_SERVER, password } }],
+      },
+    },
+  })
+
+  await page.goto(sessionHref(sessionID, REMOTE_SERVER))
+  await expectSessionTitle(page, "Protected")
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable({ timeout: APP_READY_TIMEOUT })
+
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  const panel = page.locator("#review-panel")
+  await panel.getByRole("button", { name: /^Artifacts/ }).click()
+  await panel.getByRole("button", { name: "Open Multi-file App", exact: true }).click()
+
+  const iframe = panel.locator('iframe[title="Multi-file App"]')
+  await expect(iframe).toHaveAttribute("src", /\/api\/experimental\/artifacts\/art_bundle\/view\/t\/tok_art_bundle_1\//)
+
+  const frame = panel.frameLocator('iframe[title="Multi-file App"]')
+  await expect(frame.locator("#out")).toHaveText("loaded-from-js:v2")
+
+  // Switching to version 1 serves its own relative assets through the tokenized version view path.
+  await panel.getByRole("button", { name: "Version" }).click()
+  await page.getByRole("option", { name: "v1", exact: true }).click()
+  await expect(iframe).toHaveAttribute(
+    "src",
+    /\/api\/experimental\/artifacts\/art_bundle\/versions\/1\/view\/t\/tok_art_bundle_1\//,
+  )
+  await expect(frame.locator("#out")).toHaveText("loaded-from-js:v1")
 })

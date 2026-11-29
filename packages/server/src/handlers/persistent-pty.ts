@@ -62,9 +62,16 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("artifacts.restore", (ctx) =>
         artifact.restore(ctx.params.artifactID, ctx.params.version, ctx.query, ctx.payload, ctx.request),
       )
+      .handle("artifacts.viewToken", (ctx) => artifact.viewToken(ctx.params.artifactID, ctx.query, ctx.request))
       .handleRaw("artifacts.view", (ctx) => artifact.view(ctx.params.artifactID, ctx.query, ctx.request))
+      .handleRaw("artifacts.viewTokenized", (ctx) =>
+        artifact.viewTokenized(ctx.params.artifactID, ctx.params.token, ctx.query, ctx.request),
+      )
       .handleRaw("artifacts.viewVersion", (ctx) =>
         artifact.viewVersion(ctx.params.artifactID, ctx.params.version, ctx.query, ctx.request),
+      )
+      .handleRaw("artifacts.viewVersionTokenized", (ctx) =>
+        artifact.viewVersionTokenized(ctx.params.artifactID, ctx.params.version, ctx.params.token, ctx.query, ctx.request),
       )
       .handle("schedule.create", (ctx) => schedule.create(ctx.payload))
       .handle("schedule.list", (ctx) => schedule.list(ctx.query.sessionID))

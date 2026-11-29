@@ -13,8 +13,13 @@ import {
   ProviderNotFoundError,
   ServiceUnavailableError,
   SessionNotFoundError,
+  UnauthorizedError,
 } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
+
+export const ARTIFACT_VIEW_TOKEN_PATH = "/api/experimental/artifacts/:artifactID/view/t/:token/*"
+export const ARTIFACT_VIEW_VERSION_TOKEN_PATH =
+  "/api/experimental/artifacts/:artifactID/versions/:version/view/t/:token/*"
 
 const EXPERIMENTAL =
   "Experimental: needs experimental.artifacts in the Location's config and may change without notice."
@@ -24,6 +29,8 @@ const versionParams = {
   artifactID: Artifact.ID,
   version: Schema.NumberFromString.pipe(Schema.decodeTo(PositiveInt)),
 }
+const tokenParams = { artifactID: Artifact.ID, token: Schema.String }
+const versionTokenParams = { ...versionParams, token: Schema.String }
 
 const ListQuery = Schema.Struct({
   ...LocationQuery.fields,
@@ -128,6 +135,20 @@ export const ArtifactEndpoints = [
         "Publish an earlier version's files again as a new version, keeping the history.",
       ),
     ),
+  HttpApiEndpoint.post("artifacts.viewToken", "/api/experimental/artifacts/:artifactID/view-token", {
+    params,
+    query: LocationQuery,
+    success: Location.response(Artifact.ViewToken),
+    error: itemErrors,
+  })
+    .annotateMerge(locationQueryOpenApi)
+    .annotateMerge(
+      annotations(
+        "viewToken",
+        "Issue artifact view token",
+        "Issue a short-lived token scoped to viewing one local artifact and its relative assets.",
+      ),
+    ),
   HttpApiEndpoint.get("artifacts.view", "/api/experimental/artifacts/:artifactID/view/*", {
     params,
     query: LocationQuery,
@@ -136,6 +157,20 @@ export const ArtifactEndpoints = [
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(annotations("view", "View local artifact", "Serve HTML and static files from the local provider.")),
+  HttpApiEndpoint.get("artifacts.viewTokenized", ARTIFACT_VIEW_TOKEN_PATH, {
+    params: tokenParams,
+    query: LocationQuery,
+    success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+    error: [FileNotFoundError, InvalidRequestError, UnauthorizedError, ...itemErrors],
+  })
+    .annotateMerge(locationQueryOpenApi)
+    .annotateMerge(
+      annotations(
+        "viewTokenized",
+        "View local artifact with token",
+        "Serve HTML and static files from the local provider using a scoped view token.",
+      ),
+    ),
   HttpApiEndpoint.get("artifacts.viewVersion", "/api/experimental/artifacts/:artifactID/versions/:version/view/*", {
     params: versionParams,
     query: LocationQuery,
@@ -145,5 +180,19 @@ export const ArtifactEndpoints = [
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(
       annotations("viewVersion", "View local artifact version", "Serve HTML and static files of one retained version."),
+    ),
+  HttpApiEndpoint.get("artifacts.viewVersionTokenized", ARTIFACT_VIEW_VERSION_TOKEN_PATH, {
+    params: versionTokenParams,
+    query: LocationQuery,
+    success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+    error: [FileNotFoundError, InvalidRequestError, UnauthorizedError, ...itemErrors],
+  })
+    .annotateMerge(locationQueryOpenApi)
+    .annotateMerge(
+      annotations(
+        "viewVersionTokenized",
+        "View local artifact version with token",
+        "Serve HTML and static files of one retained version using a scoped view token.",
+      ),
     ),
 ] as const

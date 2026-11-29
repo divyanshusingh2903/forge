@@ -377,8 +377,12 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
 
     const password = config.password === undefined ? undefined : resolve(config.password)
 
+    const tokenizedArtifactView =
+      /^\/api\/experimental\/artifacts\/[^/]+(?:\/versions\/[^/]+)?\/view\/t\/[^/]+(?:$|\/)/.test(url.pathname)
+
     if (
       password !== undefined &&
+      !tokenizedArtifactView &&
       (await route.request().headerValue("authorization")) !== `Basic ${btoa(`opencode:${password}`)}`
     ) {
       return route.fulfill({
@@ -675,7 +679,14 @@ function mockHandlers(
       }),
     )
 
-  const serveArtifact = (id: string, versionNumber: number | undefined, requestUrl: string) =>
+  const artifactTokens = new Map<string, string>()
+
+  const serveArtifact = (
+    id: string,
+    versionNumber: number | undefined,
+    token: string | undefined,
+    requestUrl: string,
+  ) =>
     findArtifact(id).pipe(
       Effect.flatMap(({ item }) => {
         const target =
@@ -685,11 +696,12 @@ function mockHandlers(
 
         if (!target) return Effect.fail(new MockNotFound({ message: `Artifact version not found: ${id}` }))
 
-        const prefix =
+        const base =
           versionNumber === undefined
-            ? `/api/experimental/artifacts/${encodeURIComponent(id)}/view/`
-            : `/api/experimental/artifacts/${encodeURIComponent(id)}/versions/${versionNumber}/view/`
+            ? `/api/experimental/artifacts/${encodeURIComponent(id)}/view`
+            : `/api/experimental/artifacts/${encodeURIComponent(id)}/versions/${versionNumber}/view`
 
+        const prefix = token === undefined ? `${base}/` : `${base}/t/${encodeURIComponent(token)}/`
         const pathname = new URL(requestUrl, "http://localhost").pathname
         const subpath = pathname.startsWith(prefix) ? decodeURIComponent(pathname.slice(prefix.length)) : ""
         const filePath = subpath || target.entry
@@ -711,12 +723,18 @@ function mockHandlers(
               "access-control-allow-origin": "*",
               "cache-control": "private, no-cache",
               "content-security-policy": "sandbox allow-scripts",
+              "referrer-policy": "no-referrer",
               "x-content-type-options": "nosniff",
             },
           }),
         )
       }),
     )
+
+  const serveTokenizedArtifact = (id: string, versionNumber: number | undefined, token: string, requestUrl: string) =>
+    config.password !== undefined && artifactTokens.get(token) !== id
+      ? Effect.fail(new MockUnauthorized({ message: "Invalid or expired artifact view token" }))
+      : serveArtifact(id, versionNumber, token, requestUrl)
 
   // Without a persistent PTY config the mock is a server with a working daemon and no terminals, since the desktop
   // lists a session's terminals whenever its side panel renders.
@@ -795,9 +813,15 @@ function mockHandlers(
           )
         }),
       )
-      .handleRaw("artifactsView", (ctx) => serveArtifact(ctx.params.artifactID, undefined, ctx.request.url))
+      .handleRaw("artifactsView", (ctx) => serveArtifact(ctx.params.artifactID, undefined, undefined, ctx.request.url))
+      .handleRaw("artifactsViewTokenized", (ctx) =>
+        serveTokenizedArtifact(ctx.params.artifactID, undefined, ctx.params.token, ctx.request.url),
+      )
       .handleRaw("artifactsViewVersion", (ctx) =>
-        serveArtifact(ctx.params.artifactID, Number(ctx.params.version), ctx.request.url),
+        serveArtifact(ctx.params.artifactID, Number(ctx.params.version), undefined, ctx.request.url),
+      )
+      .handleRaw("artifactsViewVersionTokenized", (ctx) =>
+        serveTokenizedArtifact(ctx.params.artifactID, Number(ctx.params.version), ctx.params.token, ctx.request.url),
       )
       // Raw, so a hook's answer can replace the status and body.
       .handleRaw("worktreeCreate", (ctx) =>
@@ -1093,6 +1117,18 @@ function mockHandlers(
                   files: found.files,
                 },
               })
+            }),
+          ),
+        artifactsViewToken: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.map(({ item }) => {
+              const token = `tok_${item.id}_${artifactTokens.size + 1}`
+              artifactTokens.set(token, item.id)
+
+              return {
+                location: location(config, requestDirectory(config, ctx.request)),
+                data: { token, expiresIn: 600 },
+              }
             }),
           ),
         artifactsRestore: (ctx) =>

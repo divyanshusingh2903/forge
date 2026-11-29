@@ -279,10 +279,16 @@ import type {
   ExperimentalArtifactsVersionOutput,
   ExperimentalArtifactsRestoreInput,
   ExperimentalArtifactsRestoreOutput,
+  ExperimentalArtifactsViewTokenInput,
+  ExperimentalArtifactsViewTokenOutput,
   ExperimentalArtifactsViewInput,
   ExperimentalArtifactsViewOutput,
+  ExperimentalArtifactsViewTokenizedInput,
+  ExperimentalArtifactsViewTokenizedOutput,
   ExperimentalArtifactsViewVersionInput,
   ExperimentalArtifactsViewVersionOutput,
+  ExperimentalArtifactsViewVersionTokenizedInput,
+  ExperimentalArtifactsViewVersionTokenizedOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -1785,6 +1791,18 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        viewToken: (input: ExperimentalArtifactsViewTokenInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsViewTokenOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/view-token`,
+              query: { location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
         view: (input: ExperimentalArtifactsViewInput, requestOptions?: RequestOptions) =>
           request<ExperimentalArtifactsViewOutput>(
             {
@@ -1798,11 +1816,40 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        viewTokenized: (input: ExperimentalArtifactsViewTokenizedInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsViewTokenizedOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/view/t/${encodeURIComponent(input.token)}/${encodePath(input.path)}`,
+              query: { location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+              binary: true,
+            },
+            requestOptions,
+          ),
         viewVersion: (input: ExperimentalArtifactsViewVersionInput, requestOptions?: RequestOptions) =>
           request<ExperimentalArtifactsViewVersionOutput>(
             {
               method: "GET",
               path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/versions/${encodeURIComponent(input.version)}/view/${encodePath(input.path)}`,
+              query: { location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+              binary: true,
+            },
+            requestOptions,
+          ),
+        viewVersionTokenized: (
+          input: ExperimentalArtifactsViewVersionTokenizedInput,
+          requestOptions?: RequestOptions,
+        ) =>
+          request<ExperimentalArtifactsViewVersionTokenizedOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/versions/${encodeURIComponent(input.version)}/view/t/${encodeURIComponent(input.token)}/${encodePath(input.path)}`,
               query: { location: input["location"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404, 503],

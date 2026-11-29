@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
 import { Button } from "@opencode/ui/button"
 import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { Icon } from "@opencode/ui/icon"
@@ -6,7 +6,7 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Select } from "@opencode/ui/select"
 import { showToast } from "@opencode/ui/toast"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { createLatest, usePlugin, type DialogHandle, type MountedSession } from "@opencode/plugin/gui"
+import { createKeyed, createLatest, usePlugin, type DialogHandle, type MountedSession } from "@opencode/plugin/gui"
 import type { ArtifactInfo } from "@opencode/client/promise"
 import type ArtifactsDefinition from "./index"
 
@@ -102,9 +102,55 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
   // Versions are served from this server only for the local provider; another provider's URL is its own.
   const local = () => info()?.provider === "local"
   const shown = () => pinned() ?? info()?.version
-  // The frame cannot send a password server's credentials, so its page is shown from the fetched entry file instead.
-  // Relative assets then do not resolve until the authenticated view lands (#97).
-  const inline = () => local() && props.session().server.password !== undefined
+  // A frame cannot send a password server's credentials, so local artifacts mint a short-lived scoped view token.
+  const needsToken = () => local() && props.session().server.password !== undefined
+  const [viewToken, setViewToken] = createSignal<string>()
+  const hasToken = createMemo(() => viewToken() !== undefined)
+
+  createKeyed(
+    () => {
+      const session = props.session()
+
+      return needsToken() && session.server.connected
+        ? `${session.key}\u0000${session.directory}\u0000${props.artifactID}\u0000${session.server.password}`
+        : undefined
+    },
+    () => {
+      const controller = new AbortController()
+      const [refreshTimer, setRefreshTimer] = createSignal<ReturnType<typeof setTimeout>>()
+
+      const clear = () => {
+        clearTimeout(refreshTimer())
+        setRefreshTimer(undefined)
+      }
+
+      onCleanup(() => {
+        controller.abort()
+        clear()
+      })
+
+      setViewToken(undefined)
+
+      const mint = () => {
+        clear()
+        void client()
+          .viewToken({ artifactID: props.artifactID, location: location() }, { signal: controller.signal })
+          .then(
+            (result) => {
+              if (controller.signal.aborted) return
+              setViewToken(result.data.token)
+              // Refresh before expiry so reloads, version switches and Open in browser stay authorized.
+              const refreshMs = Math.max(10_000, Math.floor(result.data.expiresIn * 800))
+              setRefreshTimer(setTimeout(mint, refreshMs))
+            },
+            () => undefined,
+          )
+      }
+
+      mint()
+    },
+    { otherwise: () => setViewToken(undefined) },
+  )
 
   const versions = createLatest(
     () => (local() ? info()?.version : undefined),
@@ -114,17 +160,23 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
         .then((result) => result.data.map((item) => item.version)),
   )
 
-  const src = createMemo(() => {
+  const buildSrc = (token: string | undefined) => {
     const current = info()
 
     if (!current) return undefined
 
-    const version = pinned()
+    if (needsToken() && !token) return undefined
 
-    const path =
-      version === undefined
+    const version = pinned()
+    const id = encodeURIComponent(props.artifactID)
+
+    const path = needsToken()
+      ? version === undefined
+        ? `/api/experimental/artifacts/${id}/view/t/${encodeURIComponent(token!)}/`
+        : `/api/experimental/artifacts/${id}/versions/${version}/view/t/${encodeURIComponent(token!)}/`
+      : version === undefined
         ? current.url
-        : `/api/experimental/artifacts/${encodeURIComponent(props.artifactID)}/versions/${version}/view/`
+        : `/api/experimental/artifacts/${id}/versions/${version}/view/`
 
     const base = props.session().server.url
     const url = new URL(path, base.endsWith("/") ? base : `${base}/`)
@@ -132,6 +184,13 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
     url.searchParams.set("v", `${shown()}.${reloads()}`)
 
     return url.href
+  }
+
+  // Wait for the initial token, then ignore background refreshes so a live interactive page does not reload.
+  const src = createMemo(() => {
+    if (needsToken() && !hasToken()) return undefined
+
+    return buildSrc(untrack(viewToken))
   })
 
   const readSource = (signal?: AbortSignal) => {
@@ -148,7 +207,7 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
   }
 
   const source = createLatest(
-    () => (mode() === "source" || inline() ? `${shown()}.${reloads()}` : undefined),
+    () => (mode() === "source" ? `${shown()}.${reloads()}` : undefined),
     (_key, signal) => readSource(signal),
   )
 
@@ -256,7 +315,7 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
                 icon="square-arrow-top-right"
                 label={ctx.t("view.openExternal")}
                 onClick={() => {
-                  const url = src()
+                  const url = buildSrc(viewToken())
 
                   if (url) ctx.system.openExternal(url)
                 }}
@@ -288,16 +347,19 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
                 </pre>
               }
             >
-              <iframe
-                class="block min-h-0 w-full flex-1 border-0 bg-white"
-                title={current().title}
-                src={inline() ? undefined : src()}
-                srcdoc={inline() ? (source.latest ?? "") : undefined}
-                // The page runs as an opaque origin (the server also sends `sandbox allow-scripts` for `src`): no app
-                // storage, cookies or credentialed requests reach it.
-                sandbox="allow-scripts allow-popups allow-forms allow-modals"
-                referrerPolicy="no-referrer"
-              />
+              <Show when={src()}>
+                {(href) => (
+                  <iframe
+                    class="block min-h-0 w-full flex-1 border-0 bg-white"
+                    title={current().title}
+                    src={href()}
+                    // The page runs as an opaque origin (the server also sends `sandbox allow-scripts` for `src`): no app
+                    // storage, cookies or credentialed requests reach it.
+                    sandbox="allow-scripts allow-popups allow-forms allow-modals"
+                    referrerPolicy="no-referrer"
+                  />
+                )}
+              </Show>
             </Show>
           </>
         )}
