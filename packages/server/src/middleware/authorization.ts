@@ -4,6 +4,7 @@ import { Authorization } from "@opencode/protocol/middleware/authorization"
 export { Authorization } from "@opencode/protocol/middleware/authorization"
 import { PTY_CONNECT_PATH, PTY_CONNECT_TICKET_QUERY } from "@opencode/protocol/groups/pty"
 import { PERSISTENT_PTY_CONNECT_PATH } from "@opencode/protocol/groups/persistent-pty"
+import { ARTIFACT_VIEW_TOKEN_PATH, ARTIFACT_VIEW_VERSION_TOKEN_PATH } from "@opencode/protocol/groups/artifact"
 import { MCP_CLIENT_PATH } from "@opencode/protocol/groups/mcp"
 import { PAIRING_CONNECT_PATH } from "@opencode/protocol/groups/server"
 import { Effect, Layer, Redacted } from "effect"
@@ -89,7 +90,9 @@ export const authorizationLayer = Layer.effect(
             route.route.path === PERSISTENT_PTY_CONNECT_PATH ||
             route.route.path === MCP_CLIENT_PATH) &&
             !!url.searchParams.get(PTY_CONNECT_TICKET_QUERY)) ||
-          route.route.path === PAIRING_CONNECT_PATH
+          route.route.path === PAIRING_CONNECT_PATH ||
+          route.route.path === ARTIFACT_VIEW_TOKEN_PATH ||
+          route.route.path === ARTIFACT_VIEW_VERSION_TOKEN_PATH
         )
           return yield* effect
         if (yield* authorizedRequest(request, config)) return yield* effect

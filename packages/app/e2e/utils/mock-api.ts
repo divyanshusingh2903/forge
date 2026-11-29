@@ -257,10 +257,28 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
+    HttpApiEndpoint.post("artifactsViewToken", "/api/experimental/artifacts/:artifactID/view-token", {
+      params: { artifactID: Schema.String },
+      success: Json,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
     HttpApiEndpoint.get("artifactsView", "/api/experimental/artifacts/:artifactID/view/*", {
       params: { artifactID: Schema.String },
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
       error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("artifactsViewTokenized", "/api/experimental/artifacts/:artifactID/view/t/:token/*", {
+      params: { artifactID: Schema.String, token: Schema.String },
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: [
+        MockUnauthorized.pipe(HttpApiSchema.status(401)),
+        MockNotFound.pipe(HttpApiSchema.status(404)),
+        MockForbidden.pipe(HttpApiSchema.status(403)),
+      ],
     }),
   )
   .add(
@@ -269,6 +287,21 @@ const Group = HttpApiGroup.make("mock")
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
       error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
     }),
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "artifactsViewVersionTokenized",
+      "/api/experimental/artifacts/:artifactID/versions/:version/view/t/:token/*",
+      {
+        params: { artifactID: Schema.String, version: Schema.String, token: Schema.String },
+        success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+        error: [
+          MockUnauthorized.pipe(HttpApiSchema.status(401)),
+          MockNotFound.pipe(HttpApiSchema.status(404)),
+          MockForbidden.pipe(HttpApiSchema.status(403)),
+        ],
+      },
+    ),
   )
   .add(
     HttpApiEndpoint.get("worktreeList", "/api/worktree", {

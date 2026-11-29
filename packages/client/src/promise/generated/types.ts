@@ -405,6 +405,8 @@ export type ScheduleOutcome = "fired" | "late" | "checked" | "expired" | "skippe
 
 export type ArtifactCapability = "static" | "server-code" | "sqlite" | "durable-objects"
 
+export type ArtifactViewToken = { token: string; expiresIn: number }
+
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
 export type VcsBranch = { current?: string; default?: string }
@@ -4899,6 +4901,13 @@ export type ExperimentalArtifactsRestoreInput = {
 
 export type ExperimentalArtifactsRestoreOutput = { location: LocationPublicRef; data: ArtifactInfo }
 
+export type ExperimentalArtifactsViewTokenInput = {
+  readonly artifactID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalArtifactsViewTokenOutput = { location: LocationPublicRef; data: ArtifactViewToken }
+
 export type ExperimentalArtifactsViewInput = {
   readonly artifactID: string
   readonly location?: { readonly directory?: string | undefined } | undefined
@@ -4906,6 +4915,15 @@ export type ExperimentalArtifactsViewInput = {
 }
 
 export type ExperimentalArtifactsViewOutput = globalThis.Uint8Array
+
+export type ExperimentalArtifactsViewTokenizedInput = {
+  readonly artifactID: string
+  readonly token: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+}
+
+export type ExperimentalArtifactsViewTokenizedOutput = globalThis.Uint8Array
 
 export type ExperimentalArtifactsViewVersionInput = {
   readonly artifactID: string
@@ -4915,6 +4933,16 @@ export type ExperimentalArtifactsViewVersionInput = {
 }
 
 export type ExperimentalArtifactsViewVersionOutput = globalThis.Uint8Array
+
+export type ExperimentalArtifactsViewVersionTokenizedInput = {
+  readonly artifactID: string
+  readonly version: string
+  readonly token: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+}
+
+export type ExperimentalArtifactsViewVersionTokenizedOutput = globalThis.Uint8Array
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

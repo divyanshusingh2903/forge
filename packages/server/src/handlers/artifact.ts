@@ -11,10 +11,12 @@ import {
   InvalidRequestError,
   ProviderNotFoundError,
   ServiceUnavailableError,
+  UnauthorizedError,
 } from "@opencode/protocol/errors"
 import { Effect } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
+import { ServerAuth } from "../auth"
 import { awaitPlugins, locationErrors, requestRef, response } from "../location"
 import { missingSession } from "./session-error"
 
@@ -23,6 +25,7 @@ export const makeArtifact = Effect.gen(function* () {
   const locations = yield* LocationServiceMap.Service
   const sessions = yield* Session.Service
   const kv = yield* KV.Service
+  const auth = yield* ServerAuth.Config
 
   const explicitDirectory = (
     request: HttpServerRequest.HttpServerRequest,
@@ -105,16 +108,20 @@ export const makeArtifact = Effect.gen(function* () {
   const serve = (
     artifactID: Artifact.ID,
     version: number | undefined,
+    token: string | undefined,
     query: { readonly location?: { readonly directory?: string } },
     request: HttpServerRequest.HttpServerRequest,
-  ) =>
-    inLocation(
+  ) => {
+    if (token !== undefined && ServerAuth.required(auth) && !ServerAuth.verifyArtifactView(token, artifactID, auth)) {
+      return Effect.fail(new UnauthorizedError({ message: "Invalid or expired artifact view token" }))
+    }
+    return inLocation(
       request,
       { location: query.location, artifactID },
       Effect.gen(function* () {
         const artifacts = yield* Artifact.Service
         const parsed = new URL(request.url, "http://localhost")
-        const prefix = viewPrefix(artifactID, version)
+        const prefix = viewPrefix(artifactID, version, token)
         if (parsed.pathname === prefix) {
           yield* artifacts.info(artifactID)
           return HttpServerResponse.empty({
@@ -135,11 +142,13 @@ export const makeArtifact = Effect.gen(function* () {
             "access-control-allow-origin": "*",
             "cache-control": "private, no-cache",
             "content-security-policy": "sandbox allow-scripts",
+            "referrer-policy": "no-referrer",
             "x-content-type-options": "nosniff",
           },
         })
       }),
     ).pipe(mapCommon)
+  }
 
   return {
     providers: (
@@ -275,24 +284,56 @@ export const makeArtifact = Effect.gen(function* () {
         }),
       ).pipe(mapCommon),
 
+    viewToken: (
+      artifactID: Artifact.ID,
+      query: { readonly location?: { readonly directory?: string } },
+      request: HttpServerRequest.HttpServerRequest,
+    ) =>
+      inLocation(
+        request,
+        { location: query.location, artifactID },
+        Effect.gen(function* () {
+          const artifacts = yield* Artifact.Service
+          yield* artifacts.info(artifactID)
+          const token = ServerAuth.issueArtifactView(auth, artifactID) ?? "unauthenticated"
+          return yield* response(Effect.succeed({ token, expiresIn: ServerAuth.ARTIFACT_VIEW_TTL_SECONDS }))
+        }),
+      ).pipe(mapCommon),
+
     view: (
       artifactID: Artifact.ID,
       query: { readonly location?: { readonly directory?: string } },
       request: HttpServerRequest.HttpServerRequest,
-    ) => serve(artifactID, undefined, query, request),
+    ) => serve(artifactID, undefined, undefined, query, request),
+
+    viewTokenized: (
+      artifactID: Artifact.ID,
+      token: string,
+      query: { readonly location?: { readonly directory?: string } },
+      request: HttpServerRequest.HttpServerRequest,
+    ) => serve(artifactID, undefined, token, query, request),
 
     viewVersion: (
       artifactID: Artifact.ID,
       version: number,
       query: { readonly location?: { readonly directory?: string } },
       request: HttpServerRequest.HttpServerRequest,
-    ) => serve(artifactID, version, query, request),
+    ) => serve(artifactID, version, undefined, query, request),
+
+    viewVersionTokenized: (
+      artifactID: Artifact.ID,
+      version: number,
+      token: string,
+      query: { readonly location?: { readonly directory?: string } },
+      request: HttpServerRequest.HttpServerRequest,
+    ) => serve(artifactID, version, token, query, request),
   }
 })
 
-function viewPrefix(artifactID: Artifact.ID, version: number | undefined) {
+function viewPrefix(artifactID: Artifact.ID, version: number | undefined, token: string | undefined) {
   const base = `/api/experimental/artifacts/${encodeURIComponent(artifactID)}`
-  return version === undefined ? `${base}/view` : `${base}/versions/${version}/view`
+  const view = version === undefined ? `${base}/view` : `${base}/versions/${version}/view`
+  return token === undefined ? view : `${view}/t/${encodeURIComponent(token)}`
 }
 
 function extractViewSubpath(url: string, prefix: string) {

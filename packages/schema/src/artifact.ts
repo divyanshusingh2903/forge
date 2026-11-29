@@ -75,6 +75,12 @@ export const VersionContent = Schema.Struct({
   files: Schema.Record(Schema.String, Schema.String),
 }).annotate({ identifier: "Artifact.VersionContent" })
 
+export interface ViewToken extends Schema.Schema.Type<typeof ViewToken> {}
+export const ViewToken = Schema.Struct({
+  token: Schema.String,
+  expiresIn: PositiveInt,
+}).annotate({ identifier: "Artifact.ViewToken" })
+
 export interface CreateInput extends Schema.Schema.Type<typeof CreateInput> {}
 export const CreateInput = Schema.Struct({
   title: Schema.String,

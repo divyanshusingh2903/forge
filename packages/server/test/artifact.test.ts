@@ -2,14 +2,16 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode } from "@opencode/client"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { ServerAuth } from "../src/auth"
 import { ServerFetch } from "../src/fetch"
 
-const client = (handler: (request: Request) => Promise<Response>) =>
+const client = (handler: (request: Request) => Promise<Response>, password?: string) =>
   OpenCode.make({
     baseUrl: "http://opencode.local",
+    headers: password === undefined ? undefined : { authorization: `Basic ${btoa(`opencode:${password}`)}` },
     fetch: Object.assign((input: string | URL | Request, init?: RequestInit) => handler(new Request(input, init)), {
       preconnect: fetch.preconnect,
     }),
@@ -251,4 +253,157 @@ export default {
   }),
   // It builds three servers and takes just over the default five seconds on a loaded Windows runner.
   30_000,
+)
+
+it.live(
+  "issues short-lived artifact view tokens for password-protected servers with relative assets and strict scope",
+  () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-artifact-auth-")).path
+      const global = path.join(dir, "global")
+      const project = path.join(dir, "project")
+      const password = "secret-password"
+
+      yield* Effect.promise(async () => {
+        await Promise.all([global, project].map((item) => fs.mkdir(item, { recursive: true })))
+        await fs.writeFile(path.join(project, "opencode.json"), JSON.stringify({}))
+      })
+
+      const handler = yield* ServerFetch.make({
+        app: { version: "test" },
+        database: { path: path.join(dir, "opencode.db") },
+        config: { directory: global, project: true, claude: false },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+        password,
+      })
+      const api = client(handler, password)
+
+      yield* Effect.promise(async () => {
+        const session = await api.session.create({ location: { directory: project }, title: "Artifact auth" })
+        const alpha = await api.experimental.artifacts.create({
+          location: { directory: project },
+          sessionID: session.id,
+          title: "Alpha",
+          files: {
+            "index.html": '<script src="assets/app.js"></script><p>v1</p>',
+            "assets/app.js": "window.ALPHA = 1",
+          },
+        })
+        await api.experimental.artifacts.update({
+          artifactID: alpha.data.id,
+          location: { directory: project },
+          sessionID: session.id,
+          files: {
+            "index.html": '<script src="assets/app.js"></script><p>v2</p>',
+            "assets/app.js": "window.ALPHA = 2",
+          },
+        })
+        const beta = await api.experimental.artifacts.create({
+          location: { directory: project },
+          sessionID: session.id,
+          title: "Beta",
+          files: { "index.html": "<p>beta</p>" },
+        })
+
+        // Untokenized views and token minting still require server authentication.
+        const unauthView = await handler(
+          new Request(`http://opencode.local/api/experimental/artifacts/${alpha.data.id}/view/`),
+        )
+        expect(unauthView.status).toBe(401)
+        const unauthMint = await handler(
+          new Request(`http://opencode.local/api/experimental/artifacts/${alpha.data.id}/view-token`, {
+            method: "POST",
+          }),
+        )
+        expect(unauthMint.status).toBe(401)
+
+        // Minting a scoped token serves latest and pinned versions plus relative assets without an Authorization header.
+        const issued = await api.experimental.artifacts.viewToken({
+          artifactID: alpha.data.id,
+          location: { directory: project },
+        })
+        expect(issued.data.expiresIn).toBe(ServerAuth.ARTIFACT_VIEW_TTL_SECONDS)
+        const token = encodeURIComponent(issued.data.token)
+
+        const bare = await handler(
+          new Request(`http://opencode.local/api/experimental/artifacts/${alpha.data.id}/view/t/${token}?v=2.0`),
+        )
+        expect(bare.status).toBe(308)
+        expect(bare.headers.get("location")).toBe(
+          `/api/experimental/artifacts/${alpha.data.id}/view/t/${token}/?v=2.0`,
+        )
+
+        const html = await handler(
+          new Request(`http://opencode.local/api/experimental/artifacts/${alpha.data.id}/view/t/${token}/`),
+        )
+        expect(html.status).toBe(200)
+        expect(html.headers.get("content-security-policy")).toBe("sandbox allow-scripts")
+        expect(html.headers.get("x-content-type-options")).toBe("nosniff")
+        expect(html.headers.get("referrer-policy")).toBe("no-referrer")
+        expect(await html.text()).toContain("<p>v2</p>")
+
+        const asset = await handler(
+          new Request(`http://opencode.local/api/experimental/artifacts/${alpha.data.id}/view/t/${token}/assets/app.js`),
+        )
+        expect(asset.status).toBe(200)
+        expect(await asset.text()).toBe("window.ALPHA = 2")
+
+        const v1Html = await handler(
+          new Request(`http://opencode.local/api/experimental/artifacts/${alpha.data.id}/versions/1/view/t/${token}/`),
+        )
+        expect(v1Html.status).toBe(200)
+        expect(await v1Html.text()).toContain("<p>v1</p>")
+
+        const v1Asset = await handler(
+          new Request(
+            `http://opencode.local/api/experimental/artifacts/${alpha.data.id}/versions/1/view/t/${token}/assets/app.js`,
+          ),
+        )
+        expect(v1Asset.status).toBe(200)
+        expect(await v1Asset.text()).toBe("window.ALPHA = 1")
+
+        // Scope: artifact A's token cannot read artifact B or any other API route.
+        const wrongArtifact = await handler(
+          new Request(`http://opencode.local/api/experimental/artifacts/${beta.data.id}/view/t/${token}/`),
+        )
+        expect(wrongArtifact.status).toBe(401)
+        const wrongVersionArtifact = await handler(
+          new Request(`http://opencode.local/api/experimental/artifacts/${beta.data.id}/versions/1/view/t/${token}/`),
+        )
+        expect(wrongVersionArtifact.status).toBe(401)
+        const invalidBare = await handler(
+          new Request(`http://opencode.local/api/experimental/artifacts/${alpha.data.id}/view/t/bogus`),
+        )
+        expect(invalidBare.status).toBe(401)
+        const otherRouteBasic = await handler(
+          new Request("http://opencode.local/api/experimental/artifacts", {
+            headers: { authorization: `Basic ${btoa(`opencode:${issued.data.token}`)}` },
+          }),
+        )
+        expect(otherRouteBasic.status).toBe(401)
+        const otherRouteQuery = await handler(
+          new Request(
+            `http://opencode.local/api/experimental/artifacts?auth_token=${encodeURIComponent(btoa(`opencode:${issued.data.token}`))}`,
+          ),
+        )
+        expect(otherRouteQuery.status).toBe(401)
+
+        // Expiry: an expired token is rejected.
+        const expired = ServerAuth.issueArtifactView(
+          { password: Option.some(password), username: "opencode" },
+          alpha.data.id,
+          Date.now() - ServerAuth.ARTIFACT_VIEW_TTL_SECONDS * 1000 - 1_000,
+        )
+        if (!expired) throw new Error("Expected an expired token")
+        const expiredResponse = await handler(
+          new Request(
+            `http://opencode.local/api/experimental/artifacts/${alpha.data.id}/view/t/${encodeURIComponent(expired)}/`,
+          ),
+        )
+        expect(expiredResponse.status).toBe(401)
+      })
+    }),
+  // Builds a full server with SQLite and plugins, which can exceed the 5s default on loaded Windows runners.
+  15_000,
 )

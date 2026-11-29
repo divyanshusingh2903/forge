@@ -279,6 +279,12 @@ import type {
   ExperimentalArtifactsVersionOutput,
   ExperimentalArtifactsRestoreInput,
   ExperimentalArtifactsRestoreOutput,
+  ExperimentalArtifactsViewTokenInput,
+  ExperimentalArtifactsViewTokenOutput,
+  ExperimentalArtifactsViewTokenizedInput,
+  ExperimentalArtifactsViewTokenizedOutput,
+  ExperimentalArtifactsViewVersionTokenizedInput,
+  ExperimentalArtifactsViewVersionTokenizedOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -1798,6 +1804,33 @@ const EndpointExperimentalArtifactsRestore =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalArtifactsViewToken =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsViewTokenInput) =>
+    preserveEffect<ExperimentalArtifactsViewTokenOutput>()(
+      raw["artifacts.viewToken"]({
+        params: { artifactID: input["artifactID"] },
+        query: { location: input["location"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalArtifactsViewTokenized =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsViewTokenizedInput) =>
+    preserveEffect<ExperimentalArtifactsViewTokenizedOutput>()(
+      raw["artifacts.viewTokenized"]({
+        params: { artifactID: input["artifactID"], token: input["token"] },
+        query: { location: input["location"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalArtifactsViewVersionTokenized =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsViewVersionTokenizedInput) =>
+    preserveEffect<ExperimentalArtifactsViewVersionTokenizedOutput>()(
+      raw["artifacts.viewVersionTokenized"]({
+        params: { artifactID: input["artifactID"], version: input["version"], token: input["token"] },
+        query: { location: input["location"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     run: EndpointExperimentalPersistentPtyRun(raw),
@@ -1831,6 +1864,9 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     versions: EndpointExperimentalArtifactsVersions(raw),
     version: EndpointExperimentalArtifactsVersion(raw),
     restore: EndpointExperimentalArtifactsRestore(raw),
+    viewToken: EndpointExperimentalArtifactsViewToken(raw),
+    viewTokenized: EndpointExperimentalArtifactsViewTokenized(raw),
+    viewVersionTokenized: EndpointExperimentalArtifactsViewVersionTokenized(raw),
   },
 })
 
