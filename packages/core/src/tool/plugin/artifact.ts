@@ -2,6 +2,7 @@ export * as ArtifactTools from "./artifact.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import { ascending } from "@opencode/schema/identifier"
 import { optional } from "@opencode/schema/schema"
 import { Effect, Schema, Stream } from "effect"
 import { Artifact } from "../../artifact.js"
@@ -41,6 +42,32 @@ export const DeleteToolInput = Schema.Struct({
 const DeleteToolOutput = Schema.Struct({
   id: Artifact.ID,
   deleted: Schema.Boolean,
+})
+
+export const DataToolInput = Schema.Struct({
+  id: Artifact.ID.annotate({ description: "Artifact ID (art_...) whose data store to read or modify." }),
+  action: Schema.Literals(["list", "get", "set", "update", "delete"]).annotate({
+    description: "Store operation: list collection, get one document, set (create/replace), update (merge patch), or delete.",
+  }),
+  collection: Schema.String.annotate({
+    description: "Collection name (1-64 letters, digits, dots, hyphens, or underscores, for example entries).",
+  }),
+  docID: Schema.String.pipe(optional).annotate({
+    description: "Document ID within the collection. Required for get, update, and delete; optional for set (auto-generated when omitted).",
+  }),
+  value: Schema.Record(Schema.String, Schema.Json).pipe(optional).annotate({
+    description: "JSON object payload for set (full document) or update (top-level fields to merge).",
+  }),
+})
+
+const DataToolOutput = Schema.Struct({
+  action: Schema.Literals(["list", "get", "set", "update", "delete"]),
+  artifactID: Artifact.ID,
+  collection: Schema.String,
+  docID: Schema.String.pipe(optional),
+  document: Schema.NullOr(Artifact.DataDocument).pipe(optional),
+  documents: Schema.Array(Artifact.DataDocument).pipe(optional),
+  deleted: Schema.Boolean.pipe(optional),
 })
 
 export const Plugin = {
@@ -165,9 +192,117 @@ export const Plugin = {
               Effect.mapError(failure),
             ),
         })
+
+        editor.add({
+          name: "artifact_data",
+          description:
+            "Read or write JSON documents in an artifact's persistent per-artifact data store without republishing the page. Open artifact pages receive changes live through window.forge.data.",
+          input: DataToolInput,
+          output: DataToolOutput,
+          options: { namespace: "opencode", codemode: true },
+          execute: (input) =>
+            runDataTool(artifacts, input).pipe(Effect.mapError(failure)),
+        })
       })
       .pipe(Effect.orDie)
   }),
+}
+
+function runDataTool(
+  artifacts: Artifact.Interface,
+  input: typeof DataToolInput.Type,
+): Effect.Effect<
+  { readonly output: typeof DataToolOutput.Type; readonly content: string },
+  Artifact.DisabledError | Artifact.NotFoundError | Artifact.InvalidError
+> {
+  if (input.action === "list") {
+    return artifacts.data.list(input.id, input.collection).pipe(
+      Effect.map((documents) => ({
+        output: { action: "list" as const, artifactID: input.id, collection: input.collection, documents },
+        content: `${input.collection}: ${documents.length} document${documents.length === 1 ? "" : "s"}`,
+      })),
+    )
+  }
+
+  if (input.action === "get") {
+    if (!input.docID) {
+      return Effect.fail(new Artifact.InvalidError({ reason: "docID is required for action \"get\"", field: "docID" }))
+    }
+    return artifacts.data.get(input.id, input.collection, input.docID).pipe(
+      Effect.map((document) => ({
+        output: {
+          action: "get" as const,
+          artifactID: input.id,
+          collection: input.collection,
+          docID: input.docID,
+          document,
+        },
+        content: document ? `Read ${input.collection}/${document.id}` : `Not found: ${input.collection}/${input.docID}`,
+      })),
+    )
+  }
+
+  if (input.action === "set") {
+    if (!input.value) {
+      return Effect.fail(new Artifact.InvalidError({ reason: "value is required for action \"set\"", field: "value" }))
+    }
+    const docID = input.docID ?? `doc_${ascending()}`
+    return artifacts.data.set(input.id, input.collection, docID, input.value).pipe(
+      Effect.map((document) => ({
+        output: {
+          action: "set" as const,
+          artifactID: input.id,
+          collection: input.collection,
+          docID: document.id,
+          document,
+        },
+        content: `Saved ${input.collection}/${document.id}`,
+      })),
+    )
+  }
+
+  if (input.action === "update") {
+    if (!input.docID) {
+      return Effect.fail(
+        new Artifact.InvalidError({ reason: "docID is required for action \"update\"", field: "docID" }),
+      )
+    }
+    if (!input.value) {
+      return Effect.fail(
+        new Artifact.InvalidError({ reason: "value is required for action \"update\"", field: "value" }),
+      )
+    }
+    return artifacts.data.update(input.id, input.collection, input.docID, input.value).pipe(
+      Effect.map((document) => ({
+        output: {
+          action: "update" as const,
+          artifactID: input.id,
+          collection: input.collection,
+          docID: document.id,
+          document,
+        },
+        content: `Updated ${input.collection}/${document.id}`,
+      })),
+    )
+  }
+
+  if (!input.docID) {
+    return Effect.fail(new Artifact.InvalidError({ reason: "docID is required for action \"delete\"", field: "docID" }))
+  }
+  return artifacts.data.delete(input.id, input.collection, input.docID).pipe(
+    Effect.map((result) => ({
+      output: {
+        action: "delete" as const,
+        artifactID: input.id,
+        collection: input.collection,
+        docID: input.docID,
+        deleted: result.deleted,
+      },
+      content: result.deleted
+        ? `Deleted ${input.collection}/${input.docID}`
+        : `Not found: ${input.collection}/${input.docID}`,
+    })),
+  )
 }
 
 function renderCreateDescription(artifacts: Artifact.Interface) {

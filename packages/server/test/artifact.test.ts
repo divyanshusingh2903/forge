@@ -154,7 +154,9 @@ export default {
       )
       expect(v1Html.status).toBe(200)
       expect(v1Html.headers.get("content-type")).toContain("text/html")
-      expect(v1Html.headers.get("content-security-policy")).toBe("sandbox allow-scripts")
+      expect(v1Html.headers.get("content-security-policy")).toBe(
+        "sandbox allow-scripts allow-forms allow-popups allow-modals",
+      )
       expect(await v1Html.text()).toContain("<h1>v1</h1>")
 
       // Sessionless SDK artifact also resolves its stored directory at /view/
@@ -215,7 +217,9 @@ export default {
       expect(versionRedirect.status).toBe(308)
       expect(versionRedirect.headers.get("location")).toBe(`${versionPrefix}/`)
       const versionHtml = await handler(new Request(`http://opencode.local${versionPrefix}/`))
-      expect(versionHtml.headers.get("content-security-policy")).toBe("sandbox allow-scripts")
+      expect(versionHtml.headers.get("content-security-policy")).toBe(
+        "sandbox allow-scripts allow-forms allow-popups allow-modals",
+      )
       expect(await versionHtml.text()).toContain("<h1>v1</h1>")
       const versionJs = await handler(new Request(`http://opencode.local${versionPrefix}/assets/app.js`))
       expect(await versionJs.text()).toBe("window.VERSION = 1")
@@ -357,7 +361,9 @@ it.live(
           new Request(`http://opencode.local/api/experimental/artifacts/${alpha.data.id}/view/t/${token}/`),
         )
         expect(html.status).toBe(200)
-        expect(html.headers.get("content-security-policy")).toBe("sandbox allow-scripts")
+        expect(html.headers.get("content-security-policy")).toBe(
+          "sandbox allow-scripts allow-forms allow-popups allow-modals",
+        )
         expect(html.headers.get("x-content-type-options")).toBe("nosniff")
         expect(html.headers.get("referrer-policy")).toBe("no-referrer")
         expect(await html.text()).toContain("<p>v2</p>")
@@ -424,5 +430,114 @@ it.live(
       })
     }),
   // Builds a full server with SQLite and plugins, which can exceed the 5s default on loaded Windows runners.
+  15_000,
+)
+
+it.live(
+  "serves per-artifact data store endpoints and injects the window.forge.data bridge into HTML views",
+  () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-artifact-data-api-")).path
+      const global = path.join(dir, "global")
+      const workspace = path.join(dir, "workspace")
+
+      yield* Effect.promise(async () => {
+        await Promise.all([global, workspace].map((item) => fs.mkdir(item, { recursive: true })))
+        await fs.writeFile(path.join(workspace, "opencode.json"), JSON.stringify({ experimental: { artifacts: true } }))
+      })
+
+      const handler = yield* ServerFetch.make({
+        app: { version: "test" },
+        database: { path: path.join(dir, "opencode.db") },
+        config: { directory: global, project: true, claude: false },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      })
+      const api = client(handler)
+
+      yield* Effect.promise(async () => {
+        const session = await api.session.create({ location: { directory: workspace } })
+        const rawHtml = "<!doctype html><html><head><title>Ledger</title></head><body><h1>Ledger</h1></body></html>"
+        const created = await api.experimental.artifacts.create({
+          location: { directory: workspace },
+          sessionID: session.id,
+          title: "Ledger",
+          files: { "index.html": rawHtml },
+        })
+
+        // Served HTML gets the window.forge.data bridge while stored source stays untouched.
+        const viewResponse = await handler(
+          new Request(`http://opencode.local/api/experimental/artifacts/${created.data.id}/view/`),
+        )
+        expect(viewResponse.status).toBe(200)
+        const servedHtml = await viewResponse.text()
+        expect(servedHtml).toContain("data-forge-artifact-bridge")
+        expect(servedHtml).toContain("forge.artifact.data")
+        const stored = await api.experimental.artifacts.get({
+          location: { directory: workspace },
+          artifactID: created.data.id,
+        })
+        expect(stored.data.files["index.html"]).toBe(rawHtml)
+
+        // CRUD through /api/experimental/artifacts/:id/data/...
+        const missing = await api.experimental.artifacts.dataGet({
+          location: { directory: workspace },
+          artifactID: created.data.id,
+          collection: "entries",
+          docID: "row_1",
+        })
+        expect(missing.data).toBeNull()
+
+        const saved = await api.experimental.artifacts.dataSet({
+          location: { directory: workspace },
+          artifactID: created.data.id,
+          collection: "entries",
+          docID: "row_1",
+          value: { label: "Rent", amount: 1200, paid: false },
+        })
+        expect(saved.data.value).toEqual({ label: "Rent", amount: 1200, paid: false })
+
+        const patched = await api.experimental.artifacts.dataUpdate({
+          location: { directory: workspace },
+          artifactID: created.data.id,
+          collection: "entries",
+          docID: "row_1",
+          value: { paid: true },
+        })
+        expect(patched.data.value).toEqual({ label: "Rent", amount: 1200, paid: true })
+
+        // Republishing preserves persisted data.
+        await api.experimental.artifacts.update({
+          location: { directory: workspace },
+          artifactID: created.data.id,
+          files: { "index.html": "<!doctype html><html><head><title>Ledger v2</title></head><body><h1>v2</h1></body></html>" },
+        })
+        const listed = await api.experimental.artifacts.dataList({
+          location: { directory: workspace },
+          artifactID: created.data.id,
+          collection: "entries",
+        })
+        expect(listed.data.map((doc) => [doc.id, doc.value])).toEqual([["row_1", { label: "Rent", amount: 1200, paid: true }]])
+
+        // Oversized document fails with HTTP 400 InvalidRequestError.
+        await expect(
+          api.experimental.artifacts.dataSet({
+            location: { directory: workspace },
+            artifactID: created.data.id,
+            collection: "entries",
+            docID: "too_big",
+            value: { data: "z".repeat(Artifact.MaxDataDocumentBytes) },
+          }),
+        ).rejects.toMatchObject({ _tag: "InvalidRequestError", kind: "artifact_invalid", field: "value" })
+
+        const deleted = await api.experimental.artifacts.dataDelete({
+          location: { directory: workspace },
+          artifactID: created.data.id,
+          collection: "entries",
+          docID: "row_1",
+        })
+        expect(deleted.data.deleted).toBe(true)
+      })
+    }),
   15_000,
 )

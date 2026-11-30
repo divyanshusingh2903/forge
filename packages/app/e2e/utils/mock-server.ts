@@ -681,6 +681,43 @@ function mockHandlers(
 
   const artifactTokens = new Map<string, string>()
 
+  type MockDataValue = Record<string, typeof Schema.Json.Type>
+
+  type MockDataDoc = {
+    id: string
+    collection: string
+    value: MockDataValue
+    time: { created: number; updated: number }
+  }
+
+  const decodeDataWrite = Schema.decodeUnknownOption(
+    Schema.Struct({ value: Schema.Record(Schema.String, Schema.Json) }),
+  )
+
+  const artifactData = new Map<string, Map<string, Map<string, MockDataDoc>>>()
+
+  const artifactCollection = (artifactID: string, collection: string) => {
+    const byArtifact = artifactData.get(artifactID) ?? new Map<string, Map<string, MockDataDoc>>()
+    artifactData.set(artifactID, byArtifact)
+    const byCollection = byArtifact.get(collection) ?? new Map<string, MockDataDoc>()
+    byArtifact.set(collection, byCollection)
+
+    return byCollection
+  }
+
+  const injectBridge = (html: string, artifactID: string) => {
+    const id = JSON.stringify(artifactID)
+    const script = `<script data-forge-artifact-bridge>(()=>{const ID=${id},CH="forge.artifact.data",pending=new Map(),subs=new Set();let seq=0;const nextId=()=>"req_"+(++seq)+"_"+Math.random().toString(36).slice(2,8);const genDocId=()=>"doc_"+Date.now().toString(36)+"_"+Math.random().toString(36).slice(2,8);window.addEventListener("message",(ev)=>{if(ev.source!==window.parent)return;const msg=ev.data;if(!msg||typeof msg!=="object"||msg.channel!==CH)return;if(msg.kind==="response"){const item=pending.get(msg.requestID);if(!item)return;pending.delete(msg.requestID);clearTimeout(item.timer);if(msg.ok)item.resolve(msg.data);else item.reject(new Error(typeof msg.error==="string"?msg.error:"Artifact data request failed"));return;}if(msg.kind==="event"&&msg.event&&typeof msg.event==="object"){for(const sub of subs){if(sub.collection&&sub.collection!==msg.event.collection)continue;try{sub.fn(msg.event);}catch{}}}});const call=(op,collection,docID,value)=>new Promise((resolve,reject)=>{if(!window.parent||window.parent===window){reject(new Error("forge.data is only available inside Forge"));return;}const requestID=nextId();const timer=setTimeout(()=>{pending.delete(requestID);reject(new Error("Artifact data request timed out"));},15000);pending.set(requestID,{resolve,reject,timer});window.parent.postMessage({channel:CH,kind:"request",requestID,artifactID:ID,op,collection,docID,value},"*");});const api=Object.freeze({list:(collection)=>call("list",collection),get:(collection,docID)=>call("get",collection,docID),set:(collection,docIDOrValue,maybeValue)=>typeof docIDOrValue==="string"?call("set",collection,docIDOrValue,maybeValue):call("set",collection,genDocId(),docIDOrValue),update:(collection,docID,patch)=>call("update",collection,docID,patch),delete:(collection,docID)=>call("delete",collection,docID),subscribe:(collectionOrFn,maybeFn)=>{const sub=typeof collectionOrFn==="function"?{collection:undefined,fn:collectionOrFn}:{collection:collectionOrFn,fn:maybeFn};if(typeof sub.fn!=="function")return()=>{};subs.add(sub);return()=>subs.delete(sub);}});window.forge=Object.assign(window.forge||{},{data:api});})();</script>`
+    const headOpen = /<head(?:\s[^>]*)?>/iu.exec(html)
+
+    if (headOpen) return html.slice(0, headOpen.index + headOpen[0].length) + script + html.slice(headOpen.index + headOpen[0].length)
+    const doctype = /<!doctype\s+html[^>]*>/iu.exec(html)
+
+    if (doctype) return html.slice(0, doctype.index + doctype[0].length) + script + html.slice(doctype.index + doctype[0].length)
+
+    return script + html
+  }
+
   const serveArtifact = (
     id: string,
     versionNumber: number | undefined,
@@ -715,14 +752,16 @@ function mockHandlers(
             ? "application/javascript; charset=utf-8"
             : "text/html; charset=utf-8"
 
+        const body = contentType.startsWith("text/html") ? injectBridge(content, id) : content
+
         return Effect.succeed(
-          HttpServerResponse.uint8Array(new TextEncoder().encode(content), {
+          HttpServerResponse.uint8Array(new TextEncoder().encode(body), {
             status: 200,
             contentType,
             headers: {
               "access-control-allow-origin": "*",
               "cache-control": "private, no-cache",
-              "content-security-policy": "sandbox allow-scripts",
+              "content-security-policy": "sandbox allow-scripts allow-forms allow-popups allow-modals",
               "referrer-policy": "no-referrer",
               "x-content-type-options": "nosniff",
             },
@@ -1128,6 +1167,129 @@ function mockHandlers(
               return {
                 location: location(config, requestDirectory(config, ctx.request)),
                 data: { token, expiresIn: 600 },
+              }
+            }),
+          ),
+        artifactsDataList: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.map(({ item }) => ({
+              location: location(config, requestDirectory(config, ctx.request)),
+              data: Array.from(artifactCollection(item.id, ctx.params.collection).values()).toSorted(
+                (a, b) => a.time.created - b.time.created || a.id.localeCompare(b.id),
+              ),
+            })),
+          ),
+        artifactsDataGet: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.map(({ item }) => ({
+              location: location(config, requestDirectory(config, ctx.request)),
+              data: artifactCollection(item.id, ctx.params.collection).get(ctx.params.docID) ?? null,
+            })),
+          ),
+        artifactsDataSet: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.map(({ item }) => {
+              const col = artifactCollection(item.id, ctx.params.collection)
+              const existing = col.get(ctx.params.docID)
+              const now = Date.now()
+              const payload = Option.getOrUndefined(decodeDataWrite(ctx.payload))?.value ?? {}
+
+              const doc: MockDataDoc = {
+                id: ctx.params.docID,
+                collection: ctx.params.collection,
+                value: { ...payload },
+                time: { created: existing?.time.created ?? now, updated: now },
+              }
+
+              col.set(doc.id, doc)
+              state.emit([
+                {
+                  id: `evt_art_data_set_${now}`,
+                  type: "artifact.data.changed",
+                  created: now,
+                  data: {
+                    artifactID: item.id,
+                    sessionID: item.sessionID,
+                    collection: doc.collection,
+                    docID: doc.id,
+                    action: "set",
+                    document: doc,
+                  },
+                },
+              ])
+
+              return {
+                location: location(config, requestDirectory(config, ctx.request)),
+                data: doc,
+              }
+            }),
+          ),
+        artifactsDataUpdate: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.flatMap(({ item }) => {
+              const col = artifactCollection(item.id, ctx.params.collection)
+              const existing = col.get(ctx.params.docID)
+
+              if (!existing) return Effect.fail(new MockNotFound({ message: `Document not found: ${ctx.params.docID}` }))
+              const now = Date.now()
+              const patch = Option.getOrUndefined(decodeDataWrite(ctx.payload))?.value ?? {}
+
+              const doc: MockDataDoc = {
+                ...existing,
+                value: { ...existing.value, ...patch },
+                time: { created: existing.time.created, updated: now },
+              }
+
+              col.set(doc.id, doc)
+              state.emit([
+                {
+                  id: `evt_art_data_upd_${now}`,
+                  type: "artifact.data.changed",
+                  created: now,
+                  data: {
+                    artifactID: item.id,
+                    sessionID: item.sessionID,
+                    collection: doc.collection,
+                    docID: doc.id,
+                    action: "update",
+                    document: doc,
+                  },
+                },
+              ])
+
+              return Effect.succeed({
+                location: location(config, requestDirectory(config, ctx.request)),
+                data: doc,
+              })
+            }),
+          ),
+        artifactsDataDelete: (ctx) =>
+          findArtifact(ctx.params.artifactID).pipe(
+            Effect.map(({ item }) => {
+              const col = artifactCollection(item.id, ctx.params.collection)
+              const deleted = col.delete(ctx.params.docID)
+
+              if (deleted) {
+                const now = Date.now()
+                state.emit([
+                  {
+                    id: `evt_art_data_del_${now}`,
+                    type: "artifact.data.changed",
+                    created: now,
+                    data: {
+                      artifactID: item.id,
+                      sessionID: item.sessionID,
+                      collection: ctx.params.collection,
+                      docID: ctx.params.docID,
+                      action: "delete",
+                    },
+                  },
+                ])
+              }
+
+              return {
+                location: location(config, requestDirectory(config, ctx.request)),
+                data: { deleted },
               }
             }),
           ),

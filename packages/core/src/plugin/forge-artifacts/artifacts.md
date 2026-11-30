@@ -19,7 +19,7 @@ Use the artifact tools (`artifact_create`, `artifact_read`, `artifact_update`, `
 2. **Theme tokens with light and dark support** — define colors as CSS custom properties in `:root`, declare `color-scheme: light dark`, override tokens in `@media (prefers-color-scheme: dark)`, and set an explicit `background` and `color` on `body`.
 3. **Readable at narrow widths, no horizontal page scroll** — artifacts render inside a side panel (~360–560px) and mobile views (~390px) as well as wide screens. Use `box-sizing: border-box`, fluid grid/flex layouts that stack cleanly on narrow screens, and wrap wide tables or code blocks in their own `overflow-x: auto` container so the page never scrolls horizontally.
 4. **Pinned external scripts only** — keep code inline whenever practical. Only load external scripts from pinned exact versions on `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, or `unpkg.com` (for example `https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js`). Never use `@latest` or unversioned URLs.
-5. **No `localStorage`, `sessionStorage`, `indexedDB`, or cookies** — Forge renders artifacts in a sandboxed opaque origin (`CSP: sandbox allow-scripts`), where browser storage APIs throw or do not persist. Keep UI state in memory (or use Forge's per-artifact page data store once available).
+5. **No `localStorage`, `sessionStorage`, `indexedDB`, or cookies** — Forge renders artifacts in a sandboxed opaque origin (`CSP: sandbox allow-scripts`), where browser storage APIs throw or do not persist. For persistent ledgers, trackers, checklists, and sign-up sheets, use the injected **`window.forge.data`** API (`list(collection)`, `get(collection, docID)`, `set(collection, docID, value)`, `update(collection, docID, patch)`, `delete(collection, docID)`, `subscribe(collection, fn)`), which persists per artifact across reloads, restarts, and republishes and syncs live with the agent's `artifact_data` tool. Fall back to in-memory state if `window.forge?.data` is unavailable (e.g., when opened outside Forge).
 6. **Short `<title>`** — give `<title>` a concise name matching the artifact's `title`.
 7. **Size limit** — total encoded size across all files must stay within **5 MB** (enforced by the service). Trim large embedded assets or load libraries from a pinned CDN.
 
@@ -204,14 +204,28 @@ Pick the closest starter below and adapt its content, data, and controls to the 
       </div>
     </main>
     <script>
-      // Keep ledger state in memory (opaque sandboxed frames cannot use localStorage or cookies).
-      const entries = [
-        { id: 1, label: "Domain renewal", amount: 18, settled: true },
-        { id: 2, label: "Hosting invoice", amount: 42, settled: false },
+      // Uses Forge's persistent per-artifact store when inside Forge, with an in-memory fallback outside.
+      const store = window.forge && window.forge.data
+      let entries = [
+        { id: "seed_1", label: "Domain renewal", amount: 18, settled: true },
+        { id: "seed_2", label: "Hosting invoice", amount: 42, settled: false },
       ]
       const statsEl = document.getElementById("stats")
       const rowsEl = document.getElementById("rows")
       const fmt = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" })
+
+      function toEntry(doc) {
+        return { id: doc.id, label: String(doc.value.label || ""), amount: Number(doc.value.amount || 0), settled: Boolean(doc.value.settled) }
+      }
+
+      async function reload() {
+        if (!store) return render()
+        try {
+          const docs = await store.list("entries")
+          entries = docs.map(toEntry)
+        } catch {}
+        render()
+      }
 
       function render() {
         const total = entries.reduce((sum, item) => sum + item.amount, 0)
@@ -232,9 +246,10 @@ Pick the closest starter below and adapt its content, data, and controls to the 
           toggle.type = "button"
           toggle.className = "status"
           toggle.textContent = item.settled ? "Settled" : "Open"
-          toggle.addEventListener("click", () => {
+          toggle.addEventListener("click", async () => {
             item.settled = !item.settled
             render()
+            if (store) await store.update("entries", item.id, { settled: item.settled }).catch(() => {})
           })
           status.appendChild(toggle)
           const amount = document.createElement("td")
@@ -245,19 +260,31 @@ Pick the closest starter below and adapt its content, data, and controls to the 
         }
       }
 
-      document.getElementById("add-form").addEventListener("submit", (event) => {
+      document.getElementById("add-form").addEventListener("submit", async (event) => {
         event.preventDefault()
         const label = document.getElementById("label")
         const amount = document.getElementById("amount")
         const value = Number(amount.value)
         if (!label.value.trim() || !Number.isFinite(value)) return
-        entries.unshift({ id: Date.now(), label: label.value.trim(), amount: value, settled: false })
+        const row = { label: label.value.trim(), amount: value, settled: false }
         label.value = ""
         amount.value = ""
+        if (store) {
+          try {
+            const saved = await store.set("entries", row)
+            entries = [...entries.filter((item) => item.id !== saved.id), toEntry(saved)]
+            render()
+            return
+          } catch {}
+        }
+        entries.unshift({ id: `row_${Date.now()}`, ...row })
         render()
       })
 
-      render()
+      if (store) {
+        store.subscribe("entries", () => { void reload() })
+      }
+      void reload()
     </script>
   </body>
 </html>

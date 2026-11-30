@@ -31,6 +31,8 @@ const versionParams = {
 }
 const tokenParams = { artifactID: Artifact.ID, token: Schema.String }
 const versionTokenParams = { ...versionParams, token: Schema.String }
+const dataCollectionParams = { artifactID: Artifact.ID, collection: Schema.String }
+const dataDocParams = { artifactID: Artifact.ID, collection: Schema.String, docID: Schema.String }
 
 const ListQuery = Schema.Struct({
   ...LocationQuery.fields,
@@ -148,6 +150,58 @@ export const ArtifactEndpoints = [
         "Issue artifact view token",
         "Issue a short-lived token scoped to viewing one local artifact and its relative assets.",
       ),
+    ),
+  HttpApiEndpoint.get("artifacts.dataList", "/api/experimental/artifacts/:artifactID/data/:collection", {
+    params: dataCollectionParams,
+    query: LocationQuery,
+    success: Location.response(Schema.Array(Artifact.DataDocument)),
+    error: [InvalidRequestError, ...itemErrors],
+  })
+    .annotateMerge(locationQueryOpenApi)
+    .annotateMerge(
+      annotations("dataList", "List artifact data documents", "List all JSON documents in an artifact data collection."),
+    ),
+  HttpApiEndpoint.get("artifacts.dataGet", "/api/experimental/artifacts/:artifactID/data/:collection/:docID", {
+    params: dataDocParams,
+    query: LocationQuery,
+    success: Location.response(Schema.NullOr(Artifact.DataDocument)),
+    error: [InvalidRequestError, ...itemErrors],
+  })
+    .annotateMerge(locationQueryOpenApi)
+    .annotateMerge(
+      annotations("dataGet", "Read artifact data document", "Read one JSON document from an artifact data collection."),
+    ),
+  HttpApiEndpoint.put("artifacts.dataSet", "/api/experimental/artifacts/:artifactID/data/:collection/:docID", {
+    params: dataDocParams,
+    query: LocationQuery,
+    payload: Artifact.DataWriteInput,
+    success: Location.response(Artifact.DataDocument),
+    error: [InvalidRequestError, ...itemErrors],
+  })
+    .annotateMerge(locationQueryOpenApi)
+    .annotateMerge(
+      annotations("dataSet", "Set artifact data document", "Create or replace one JSON document in an artifact data collection."),
+    ),
+  HttpApiEndpoint.patch("artifacts.dataUpdate", "/api/experimental/artifacts/:artifactID/data/:collection/:docID", {
+    params: dataDocParams,
+    query: LocationQuery,
+    payload: Artifact.DataWriteInput,
+    success: Location.response(Artifact.DataDocument),
+    error: [InvalidRequestError, ...itemErrors],
+  })
+    .annotateMerge(locationQueryOpenApi)
+    .annotateMerge(
+      annotations("dataUpdate", "Update artifact data document", "Merge top-level fields into an existing artifact data document."),
+    ),
+  HttpApiEndpoint.delete("artifacts.dataDelete", "/api/experimental/artifacts/:artifactID/data/:collection/:docID", {
+    params: dataDocParams,
+    query: LocationQuery,
+    success: Location.response(Artifact.DataDeleteResult),
+    error: [InvalidRequestError, ...itemErrors],
+  })
+    .annotateMerge(locationQueryOpenApi)
+    .annotateMerge(
+      annotations("dataDelete", "Delete artifact data document", "Delete one JSON document from an artifact data collection."),
     ),
   HttpApiEndpoint.get("artifacts.view", "/api/experimental/artifacts/:artifactID/view/*", {
     params,

@@ -8,6 +8,10 @@ import {
   Capability,
   Content,
   CreateInput,
+  DataAction,
+  DataDeleteResult,
+  DataDocument,
+  DataWriteInput,
   Event,
   ID,
   Info,
@@ -21,7 +25,7 @@ import type { Document, Entry } from "@opencode/schema/config"
 import type { SessionID } from "@opencode/schema/session-id"
 import { Global } from "@opencode/util/global"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import { Clock, Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
 import { KV } from "./kv.js"
@@ -30,14 +34,39 @@ import { Mime } from "./mime.js"
 import { Session } from "./session.js"
 import { State } from "./state.js"
 
-export { Capability, Content, CreateInput, Event, ID, Info, Provider, ProviderID, UpdateInput, Version, VersionContent }
+export {
+  Capability,
+  Content,
+  CreateInput,
+  DataAction,
+  DataDeleteResult,
+  DataDocument,
+  DataWriteInput,
+  Event,
+  ID,
+  Info,
+  Provider,
+  ProviderID,
+  UpdateInput,
+  Version,
+  VersionContent,
+}
 
 export const LocalProviderID = ProviderID.make("local")
 const ItemPrefix = "artifact:item:"
+const DataPrefix = "artifact:data:"
 /** Versions kept per artifact. Publishing past it drops the oldest; the latest is never dropped. */
 export const MaxVersions = 50
 /** Maximum total encoded byte size across all files in one artifact (5 MiB). */
 export const MaxBytes = 5 * 1024 * 1024
+/** Maximum encoded UTF-8 byte size for one JSON document in an artifact's data store (64 KiB). */
+export const MaxDataDocumentBytes = 64 * 1024
+/** Maximum number of documents stored in one collection of an artifact's data store. */
+export const MaxDataDocumentsPerCollection = 500
+/** Maximum number of collections in one artifact's data store. */
+export const MaxDataCollections = 50
+/** Maximum combined encoded UTF-8 bytes across all data documents of one artifact (1 MiB). */
+export const MaxDataTotalBytes = 1024 * 1024
 
 export interface ProviderCreateInput {
   readonly id: ID
@@ -221,6 +250,35 @@ export interface Interface extends State.Transformable<Editor> {
     subpath?: string,
     version?: number,
   ) => Effect.Effect<LocalFile, DisabledError | NotFoundError | VersionNotFoundError | FileMissingError | InvalidError>
+  /** Per-artifact JSON document store shared between the sandboxed page and the agent. */
+  readonly data: {
+    readonly list: (
+      id: ID,
+      collection: string,
+    ) => Effect.Effect<readonly DataDocument[], DisabledError | NotFoundError | InvalidError>
+    readonly get: (
+      id: ID,
+      collection: string,
+      docID: string,
+    ) => Effect.Effect<DataDocument | null, DisabledError | NotFoundError | InvalidError>
+    readonly set: (
+      id: ID,
+      collection: string,
+      docID: string,
+      value: Readonly<Record<string, typeof Schema.Json.Type>>,
+    ) => Effect.Effect<DataDocument, DisabledError | NotFoundError | InvalidError>
+    readonly update: (
+      id: ID,
+      collection: string,
+      docID: string,
+      patch: Readonly<Record<string, typeof Schema.Json.Type>>,
+    ) => Effect.Effect<DataDocument, DisabledError | NotFoundError | InvalidError>
+    readonly delete: (
+      id: ID,
+      collection: string,
+      docID: string,
+    ) => Effect.Effect<DataDeleteResult, DisabledError | NotFoundError | InvalidError>
+  }
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Artifact") {}
@@ -238,10 +296,13 @@ type StoredRecord = typeof StoredRecord.Type
 
 const decodeStoredRecord = Schema.decodeUnknownOption(StoredRecord)
 const encodeStoredRecord = Schema.encodeSync(StoredRecord)
+const decodeDataDocument = Schema.decodeUnknownOption(DataDocument)
+const encodeDataDocument = Schema.encodeSync(DataDocument)
 const VersionJson = Schema.fromJsonString(Version)
 const decodeVersionJson = Schema.decodeUnknownOption(VersionJson)
 const encodeVersionJson = Schema.encodeSync(VersionJson)
 const encoder = new TextEncoder()
+const DATA_KEY_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u
 
 /** Resolves the stored directory of an artifact for HTTP routes without an explicit location query. */
 export const locate = (kv: KV.Interface, id: ID) =>
@@ -367,6 +428,22 @@ const layer = Layer.effect(
 
     const checkSession = (sessionID?: SessionID) =>
       sessionID === undefined ? Effect.void : sessions.get(sessionID).pipe(Effect.asVoid)
+
+    const dataLocks = new Map<ID, Semaphore.Semaphore>()
+    const withDataLock = <A, E>(id: ID, effect: Effect.Effect<A, E>) => {
+      const existing = dataLocks.get(id)
+      const lock = existing ?? Semaphore.makeUnsafe(1)
+      if (!existing) dataLocks.set(id, lock)
+      return lock.withPermit(effect)
+    }
+
+    const requireArtifact = (id: ID) =>
+      Effect.gen(function* () {
+        yield* requireEnabled()
+        const existing = yield* loadProjectRecord(kv, id, location.project.id)
+        if (!existing) return yield* new NotFoundError({ artifactID: id })
+        return existing
+      })
 
     const service: Interface = Service.of({
       transform: state.transform,
@@ -539,6 +616,8 @@ const layer = Layer.effect(
             .pipe(Effect.mapError((cause) => new ProviderError({ providerID: provider.id, cause })))
         }
         yield* kv.remove(ItemPrefix + id)
+        yield* withDataLock(id, removeAllArtifactData(kv, id))
+        dataLocks.delete(id)
         yield* Effect.promise(() => fs.rm(historyDir(id), { recursive: true, force: true }))
         yield* bus.publish(Event.ItemDeleted, {
           artifactID: id,
@@ -598,6 +677,142 @@ const layer = Layer.effect(
         const bytes = yield* Effect.promise(() => fs.readFile(target).then((buf) => new Uint8Array(buf)))
         return { bytes, mime: detectFileMime(requested, bytes) }
       }),
+      data: {
+        list: Effect.fn("Artifact.data.list")(function* (id, collection) {
+          yield* requireArtifact(id)
+          const cleanCollection = yield* validateDataKey(collection, "collection")
+          const docs = yield* scanDataDocuments(kv, `${DataPrefix}${id}:${cleanCollection}:`)
+          return docs.toSorted((a, b) => a.time.created - b.time.created || a.id.localeCompare(b.id))
+        }),
+        get: Effect.fn("Artifact.data.get")(function* (id, collection, docID) {
+          yield* requireArtifact(id)
+          const cleanCollection = yield* validateDataKey(collection, "collection")
+          const cleanDocID = yield* validateDataKey(docID, "docID")
+          const stored = yield* kv.get(dataKey(id, cleanCollection, cleanDocID))
+          if (stored === undefined) return null
+          return Option.getOrNull(decodeDataDocument(stored))
+        }),
+        set: Effect.fn("Artifact.data.set")(function* (id, collection, docID, value) {
+          const cleanCollection = yield* validateDataKey(collection, "collection")
+          const cleanDocID = yield* validateDataKey(docID, "docID")
+          const bytes = yield* checkDocumentSize(value)
+          return yield* withDataLock(
+            id,
+            Effect.gen(function* () {
+              const existingArtifact = yield* requireArtifact(id)
+              const all = yield* scanDataDocuments(kv, `${DataPrefix}${id}:`)
+              const existingDoc = all.find((item) => item.collection === cleanCollection && item.id === cleanDocID)
+              const collections = new Set(all.map((item) => item.collection))
+              if (!existingDoc && !collections.has(cleanCollection) && collections.size >= MaxDataCollections) {
+                return yield* new InvalidError({
+                  reason: `Artifact data store reached the ${MaxDataCollections} collection limit`,
+                  field: "collection",
+                })
+              }
+              const collectionCount = all.filter((item) => item.collection === cleanCollection).length
+              if (!existingDoc && collectionCount >= MaxDataDocumentsPerCollection) {
+                return yield* new InvalidError({
+                  reason: `Collection "${cleanCollection}" reached the ${MaxDataDocumentsPerCollection} document limit`,
+                  field: "collection",
+                })
+              }
+              const existingTotal = all.reduce((sum, item) => sum + measureJsonBytes(item.value), 0)
+              const previousBytes = existingDoc ? measureJsonBytes(existingDoc.value) : 0
+              const nextTotal = existingTotal - previousBytes + bytes
+              if (nextTotal > MaxDataTotalBytes) {
+                return yield* new InvalidError({
+                  reason: `Artifact data store exceeds the ${formatLimit(MaxDataTotalBytes)} total size limit (${formatSize(nextTotal)})`,
+                  field: "value",
+                })
+              }
+              const now = yield* Clock.currentTimeMillis
+              const doc = DataDocument.make({
+                id: cleanDocID,
+                collection: cleanCollection,
+                value: { ...value },
+                time: { created: existingDoc?.time.created ?? now, updated: now },
+              })
+              yield* kv.set(dataKey(id, cleanCollection, cleanDocID), encodeDataDocument(doc))
+              yield* bus.publish(Event.DataChanged, {
+                artifactID: id,
+                ...(existingArtifact.info.sessionID === undefined ? {} : { sessionID: existingArtifact.info.sessionID }),
+                collection: cleanCollection,
+                docID: cleanDocID,
+                action: "set",
+                document: doc,
+              })
+              return doc
+            }),
+          )
+        }),
+        update: Effect.fn("Artifact.data.update")(function* (id, collection, docID, patch) {
+          const cleanCollection = yield* validateDataKey(collection, "collection")
+          const cleanDocID = yield* validateDataKey(docID, "docID")
+          return yield* withDataLock(
+            id,
+            Effect.gen(function* () {
+              const existingArtifact = yield* requireArtifact(id)
+              const all = yield* scanDataDocuments(kv, `${DataPrefix}${id}:`)
+              const existingDoc = all.find((item) => item.collection === cleanCollection && item.id === cleanDocID)
+              if (!existingDoc) {
+                return yield* new InvalidError({
+                  reason: `Artifact data document not found: ${cleanCollection}/${cleanDocID}`,
+                  field: "docID",
+                })
+              }
+              const merged = { ...existingDoc.value, ...patch }
+              const bytes = yield* checkDocumentSize(merged)
+              const existingTotal = all.reduce((sum, item) => sum + measureJsonBytes(item.value), 0)
+              const nextTotal = existingTotal - measureJsonBytes(existingDoc.value) + bytes
+              if (nextTotal > MaxDataTotalBytes) {
+                return yield* new InvalidError({
+                  reason: `Artifact data store exceeds the ${formatLimit(MaxDataTotalBytes)} total size limit (${formatSize(nextTotal)})`,
+                  field: "value",
+                })
+              }
+              const now = yield* Clock.currentTimeMillis
+              const doc = DataDocument.make({
+                id: cleanDocID,
+                collection: cleanCollection,
+                value: merged,
+                time: { created: existingDoc.time.created, updated: now },
+              })
+              yield* kv.set(dataKey(id, cleanCollection, cleanDocID), encodeDataDocument(doc))
+              yield* bus.publish(Event.DataChanged, {
+                artifactID: id,
+                ...(existingArtifact.info.sessionID === undefined ? {} : { sessionID: existingArtifact.info.sessionID }),
+                collection: cleanCollection,
+                docID: cleanDocID,
+                action: "update",
+                document: doc,
+              })
+              return doc
+            }),
+          )
+        }),
+        delete: Effect.fn("Artifact.data.delete")(function* (id, collection, docID) {
+          const cleanCollection = yield* validateDataKey(collection, "collection")
+          const cleanDocID = yield* validateDataKey(docID, "docID")
+          return yield* withDataLock(
+            id,
+            Effect.gen(function* () {
+              const existingArtifact = yield* requireArtifact(id)
+              const key = dataKey(id, cleanCollection, cleanDocID)
+              const existingDoc = yield* kv.get(key)
+              if (existingDoc === undefined) return DataDeleteResult.make({ deleted: false })
+              yield* kv.remove(key)
+              yield* bus.publish(Event.DataChanged, {
+                artifactID: id,
+                ...(existingArtifact.info.sessionID === undefined ? {} : { sessionID: existingArtifact.info.sessionID }),
+                collection: cleanCollection,
+                docID: cleanDocID,
+                action: "delete",
+              })
+              return DataDeleteResult.make({ deleted: true })
+            }),
+          )
+        }),
+      },
     })
     return service
   }),
@@ -672,6 +887,78 @@ function formatLimit(bytes: number) {
 function formatSize(bytes: number) {
   const mib = Math.ceil((bytes / (1024 * 1024)) * 100) / 100
   return `${Number.isInteger(mib) ? mib : mib.toFixed(2)} MB`
+}
+
+function formatKiB(bytes: number) {
+  const kib = Math.ceil((bytes / 1024) * 10) / 10
+  return `${Number.isInteger(kib) ? kib : kib.toFixed(1)} KB`
+}
+
+function validateDataKey(raw: string, field: "collection" | "docID"): Effect.Effect<string, InvalidError> {
+  const value = raw.trim()
+  if (!DATA_KEY_PATTERN.test(value)) {
+    return Effect.fail(
+      new InvalidError({
+        reason: `Invalid artifact data ${field}: ${JSON.stringify(raw)} (use 1-64 letters, digits, dots, hyphens, or underscores)`,
+        field,
+      }),
+    )
+  }
+  return Effect.succeed(value)
+}
+
+function measureJsonBytes(value: Readonly<Record<string, typeof Schema.Json.Type>>) {
+  return encoder.encode(JSON.stringify(value)).byteLength
+}
+
+function checkDocumentSize(value: Readonly<Record<string, typeof Schema.Json.Type>>) {
+  const bytes = measureJsonBytes(value)
+  if (bytes > MaxDataDocumentBytes) {
+    return Effect.fail(
+      new InvalidError({
+        reason: `Artifact data document exceeds the ${formatKiB(MaxDataDocumentBytes)} limit (${formatKiB(bytes)})`,
+        field: "value",
+      }),
+    )
+  }
+  return Effect.succeed(bytes)
+}
+
+function dataKey(id: ID, collection: string, docID: string) {
+  return `${DataPrefix}${id}:${collection}:${docID}`
+}
+
+function scanDataDocuments(kv: KV.Interface, prefix: string) {
+  return Effect.gen(function* () {
+    const results: DataDocument[] = []
+    let after: string | undefined
+    while (true) {
+      const page = yield* kv.scan({ prefix, after, limit: 500 })
+      results.push(
+        ...page.entries.flatMap((entry) => {
+          const decoded = decodeDataDocument(entry.value)
+          return Option.isSome(decoded) ? [decoded.value] : []
+        }),
+      )
+      if (!page.next) return results
+      after = page.next
+    }
+  })
+}
+
+function removeAllArtifactData(kv: KV.Interface, id: ID) {
+  return Effect.gen(function* () {
+    const prefix = `${DataPrefix}${id}:`
+    let after: string | undefined
+    while (true) {
+      const page = yield* kv.scan({ prefix, after, limit: 500 })
+      for (const entry of page.entries) {
+        yield* kv.remove(entry.key)
+      }
+      if (!page.next) return
+      after = page.next
+    }
+  })
 }
 
 function resolveEntry(files: Readonly<Record<string, Uint8Array>>, requested?: string) {

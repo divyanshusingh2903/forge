@@ -350,6 +350,8 @@ export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
 
+export type ArtifactDataAction = "set" | "update" | "delete"
+
 export type SessionStatus =
   | { type: "idle" }
   | {
@@ -406,6 +408,8 @@ export type ScheduleOutcome = "fired" | "late" | "checked" | "expired" | "skippe
 export type ArtifactCapability = "static" | "server-code" | "sqlite" | "durable-objects"
 
 export type ArtifactViewToken = { token: string; expiresIn: number }
+
+export type ArtifactDataDeleteResult = { deleted: boolean }
 
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
@@ -1063,6 +1067,13 @@ export type ArtifactInfo = {
   entry: string
   url: string
   version: number
+  time: ArtifactTime
+}
+
+export type ArtifactDataDocument = {
+  id: string
+  collection: string
+  value: { [x: string]: JsonValue }
   time: ArtifactTime
 }
 
@@ -2379,6 +2390,22 @@ export type ArtifactItemUpdated = {
 
 export type ArtifactContent = { info: ArtifactInfo; files: { [x: string]: string } }
 
+export type ArtifactDataChanged = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "artifact.data.changed"
+  location?: LocationRef
+  data: {
+    artifactID: ArtifactID
+    sessionID?: SessionID
+    collection: string
+    docID: string
+    action: ArtifactDataAction
+    document?: ArtifactDataDocument
+  }
+}
+
 export type ScheduleWhen = ScheduleWhenIn | ScheduleWhenAt | ScheduleWhenEvery | ScheduleWhenCron
 
 export type GitState = { branch?: string; changes: Array<GitChange>; remote: GitRemote }
@@ -3074,6 +3101,7 @@ export type V2Event =
   | ArtifactItemCreated
   | ArtifactItemUpdated
   | ArtifactItemDeleted
+  | ArtifactDataChanged
   | GitChanged
   | SessionStatusUpdated
   | SessionIdle
@@ -4595,6 +4623,7 @@ export type EventSubscribeInput = {
         | "artifact.item.created"
         | "artifact.item.updated"
         | "artifact.item.deleted"
+        | "artifact.data.changed"
         | "git.changed"
         | "session.status"
         | "session.idle"
@@ -4907,6 +4936,52 @@ export type ExperimentalArtifactsViewTokenInput = {
 }
 
 export type ExperimentalArtifactsViewTokenOutput = { location: LocationPublicRef; data: ArtifactViewToken }
+
+export type ExperimentalArtifactsDataListInput = {
+  readonly artifactID: string
+  readonly collection: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalArtifactsDataListOutput = { location: LocationPublicRef; data: Array<ArtifactDataDocument> }
+
+export type ExperimentalArtifactsDataGetInput = {
+  readonly artifactID: string
+  readonly collection: string
+  readonly docID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalArtifactsDataGetOutput = { location: LocationPublicRef; data: ArtifactDataDocument | null }
+
+export type ExperimentalArtifactsDataSetInput = {
+  readonly artifactID: string
+  readonly collection: string
+  readonly docID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly value: { readonly [x: string]: JsonValue }
+}
+
+export type ExperimentalArtifactsDataSetOutput = { location: LocationPublicRef; data: ArtifactDataDocument }
+
+export type ExperimentalArtifactsDataUpdateInput = {
+  readonly artifactID: string
+  readonly collection: string
+  readonly docID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly value: { readonly [x: string]: JsonValue }
+}
+
+export type ExperimentalArtifactsDataUpdateOutput = { location: LocationPublicRef; data: ArtifactDataDocument }
+
+export type ExperimentalArtifactsDataDeleteInput = {
+  readonly artifactID: string
+  readonly collection: string
+  readonly docID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalArtifactsDataDeleteOutput = { location: LocationPublicRef; data: ArtifactDataDeleteResult }
 
 export type ExperimentalArtifactsViewInput = {
   readonly artifactID: string

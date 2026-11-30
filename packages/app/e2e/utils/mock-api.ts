@@ -264,6 +264,43 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
+    HttpApiEndpoint.get("artifactsDataList", "/api/experimental/artifacts/:artifactID/data/:collection", {
+      params: { artifactID: Schema.String, collection: Schema.String },
+      success: Json,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("artifactsDataGet", "/api/experimental/artifacts/:artifactID/data/:collection/:docID", {
+      params: { artifactID: Schema.String, collection: Schema.String, docID: Schema.String },
+      success: Json,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.put("artifactsDataSet", "/api/experimental/artifacts/:artifactID/data/:collection/:docID", {
+      params: { artifactID: Schema.String, collection: Schema.String, docID: Schema.String },
+      payload: JsonPayload,
+      success: Json,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.patch("artifactsDataUpdate", "/api/experimental/artifacts/:artifactID/data/:collection/:docID", {
+      params: { artifactID: Schema.String, collection: Schema.String, docID: Schema.String },
+      payload: JsonPayload,
+      success: Json,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.delete("artifactsDataDelete", "/api/experimental/artifacts/:artifactID/data/:collection/:docID", {
+      params: { artifactID: Schema.String, collection: Schema.String, docID: Schema.String },
+      success: Json,
+      error: [MockNotFound.pipe(HttpApiSchema.status(404)), MockForbidden.pipe(HttpApiSchema.status(403))],
+    }),
+  )
+  .add(
     HttpApiEndpoint.get("artifactsView", "/api/experimental/artifacts/:artifactID/view/*", {
       params: { artifactID: Schema.String },
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
