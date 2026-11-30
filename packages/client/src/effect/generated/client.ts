@@ -281,6 +281,16 @@ import type {
   ExperimentalArtifactsRestoreOutput,
   ExperimentalArtifactsViewTokenInput,
   ExperimentalArtifactsViewTokenOutput,
+  ExperimentalArtifactsDataListInput,
+  ExperimentalArtifactsDataListOutput,
+  ExperimentalArtifactsDataGetInput,
+  ExperimentalArtifactsDataGetOutput,
+  ExperimentalArtifactsDataSetInput,
+  ExperimentalArtifactsDataSetOutput,
+  ExperimentalArtifactsDataUpdateInput,
+  ExperimentalArtifactsDataUpdateOutput,
+  ExperimentalArtifactsDataDeleteInput,
+  ExperimentalArtifactsDataDeleteOutput,
   ExperimentalArtifactsViewTokenizedInput,
   ExperimentalArtifactsViewTokenizedOutput,
   ExperimentalArtifactsViewVersionTokenizedInput,
@@ -1813,6 +1823,53 @@ const EndpointExperimentalArtifactsViewToken =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalArtifactsDataList =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsDataListInput) =>
+    preserveEffect<ExperimentalArtifactsDataListOutput>()(
+      raw["artifacts.dataList"]({
+        params: { artifactID: input["artifactID"], collection: input["collection"] },
+        query: { location: input["location"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalArtifactsDataGet =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsDataGetInput) =>
+    preserveEffect<ExperimentalArtifactsDataGetOutput>()(
+      raw["artifacts.dataGet"]({
+        params: { artifactID: input["artifactID"], collection: input["collection"], docID: input["docID"] },
+        query: { location: input["location"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalArtifactsDataSet =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsDataSetInput) =>
+    preserveEffect<ExperimentalArtifactsDataSetOutput>()(
+      raw["artifacts.dataSet"]({
+        params: { artifactID: input["artifactID"], collection: input["collection"], docID: input["docID"] },
+        query: { location: input["location"] },
+        payload: { value: input["value"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalArtifactsDataUpdate =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsDataUpdateInput) =>
+    preserveEffect<ExperimentalArtifactsDataUpdateOutput>()(
+      raw["artifacts.dataUpdate"]({
+        params: { artifactID: input["artifactID"], collection: input["collection"], docID: input["docID"] },
+        query: { location: input["location"] },
+        payload: { value: input["value"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalArtifactsDataDelete =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsDataDeleteInput) =>
+    preserveEffect<ExperimentalArtifactsDataDeleteOutput>()(
+      raw["artifacts.dataDelete"]({
+        params: { artifactID: input["artifactID"], collection: input["collection"], docID: input["docID"] },
+        query: { location: input["location"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalArtifactsViewTokenized =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalArtifactsViewTokenizedInput) =>
     preserveEffect<ExperimentalArtifactsViewTokenizedOutput>()(
@@ -1865,6 +1922,11 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     version: EndpointExperimentalArtifactsVersion(raw),
     restore: EndpointExperimentalArtifactsRestore(raw),
     viewToken: EndpointExperimentalArtifactsViewToken(raw),
+    dataList: EndpointExperimentalArtifactsDataList(raw),
+    dataGet: EndpointExperimentalArtifactsDataGet(raw),
+    dataSet: EndpointExperimentalArtifactsDataSet(raw),
+    dataUpdate: EndpointExperimentalArtifactsDataUpdate(raw),
+    dataDelete: EndpointExperimentalArtifactsDataDelete(raw),
     viewTokenized: EndpointExperimentalArtifactsViewTokenized(raw),
     viewVersionTokenized: EndpointExperimentalArtifactsViewVersionTokenized(raw),
   },

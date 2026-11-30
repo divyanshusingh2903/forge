@@ -495,3 +495,155 @@ test("transcript cards and markdown view links open artifacts at their version a
   await expect(cards.nth(1)).toContainText("Deleted")
   await expect(cards.nth(1).getByRole("button")).toHaveCount(0)
 })
+
+test("ledger artifact persists rows via window.forge.data across reload and republish, receives live agent updates, and rejects invalid frames", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const artifactID = "art_ledger"
+
+  const ledgerHtml = (banner: string) => `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Ledger</title></head>
+<body>
+  <h1>${banner}</h1>
+  <form id="f">
+    <input id="label" placeholder="Item" />
+    <button type="submit">Add</button>
+  </form>
+  <button id="probe-cross" type="button">Probe cross</button>
+  <p id="probe-out"></p>
+  <ul id="rows"></ul>
+  <script>
+    const rowsEl = document.getElementById("rows");
+    const docs = new Map();
+    const render = () => {
+      rowsEl.innerHTML = "";
+      for (const doc of docs.values()) {
+        const li = document.createElement("li");
+        li.textContent = doc.value.label;
+        rowsEl.appendChild(li);
+      }
+    };
+    const load = async () => {
+      const list = await window.forge.data.list("entries");
+      docs.clear();
+      for (const doc of list) docs.set(doc.id, doc);
+      render();
+    };
+    window.forge.data.subscribe("entries", (ev) => {
+      if (ev.action === "delete") docs.delete(ev.docID);
+      else if (ev.document) docs.set(ev.docID, ev.document);
+      render();
+    });
+    document.getElementById("f").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("label");
+      const saved = await window.forge.data.set("entries", { label: input.value });
+      docs.set(saved.id, saved);
+      input.value = "";
+      render();
+    });
+    document.getElementById("probe-cross").addEventListener("click", () => {
+      const onReply = (ev) => {
+        if (ev.data && ev.data.channel === "forge.artifact.data" && ev.data.requestID === "forged_req") {
+          window.removeEventListener("message", onReply);
+          document.getElementById("probe-out").textContent = ev.data.ok ? "allowed" : ev.data.error;
+        }
+      };
+      window.addEventListener("message", onReply);
+      window.parent.postMessage({
+        channel: "forge.artifact.data",
+        kind: "request",
+        requestID: "forged_req",
+        artifactID: "art_other",
+        op: "list",
+        collection: "entries",
+      }, "*");
+    });
+    void load();
+  </script>
+</body>
+</html>`
+
+  const ledger: MockArtifact = {
+    id: artifactID,
+    sessionID: "ses_artifactdata",
+    title: "Ledger",
+    created: 1_700_000_001_000,
+    updated: 1_700_000_001_000,
+    versions: [
+      {
+        version: 1,
+        title: "Ledger",
+        entry: "index.html",
+        files: { "index.html": ledgerHtml("Ledger v1") },
+        created: 1_700_000_001_000,
+      },
+    ],
+  }
+
+  const workspace = await openSession(page, {
+    name: "ArtifactData",
+    artifacts: { items: [ledger] },
+    seed: { panes: { ses_artifactdata: { review: true } } },
+  })
+
+  const panel = page.locator("#review-panel")
+  await panel.getByRole("button", { name: /^Artifacts/ }).click()
+  await panel.getByRole("button", { name: "Open Ledger", exact: true }).click()
+
+  const frame = panel.frameLocator('iframe[title="Ledger"]')
+  await expect(frame.getByRole("heading", { name: "Ledger v1" })).toBeVisible()
+
+  // Adding a row from the iframe persists via window.forge.data.set.
+  await frame.locator("#label").fill("Office coffee")
+  await frame.getByRole("button", { name: "Add", exact: true }).click()
+  await expect(frame.locator("#rows li")).toHaveText(["Office coffee"])
+
+  // Reloading the iframe keeps the persisted row.
+  await panel.getByRole("button", { name: "Reload", exact: true }).click()
+  await expect(frame.locator("#rows li")).toHaveText(["Office coffee"])
+
+  // Republishing the page (v2) keeps the persisted row.
+  ledger.versions.push({
+    version: 2,
+    title: "Ledger",
+    entry: "index.html",
+    files: { "index.html": ledgerHtml("Ledger v2") },
+    created: 1_700_000_002_000,
+  })
+  ledger.updated = 1_700_000_002_000
+  await workspace.push([artifactEvent("artifact.item.updated", ledger)])
+  await expect(frame.getByRole("heading", { name: "Ledger v2" })).toBeVisible()
+  await expect(frame.locator("#rows li")).toHaveText(["Office coffee"])
+
+  // A live agent write (artifact.data.changed) appears in the open frame without reloading.
+  await workspace.push([
+    {
+      id: "evt_agent_data_1",
+      type: "artifact.data.changed",
+      created: 1_700_000_003_000,
+      data: {
+        // SAFETY: test fixture ID matches the Artifact.ID brand format.
+        artifactID: artifactID as ArtifactID,
+        // SAFETY: test fixture ID matches the Session.ID brand format.
+        sessionID: workspace.session.id as SessionID,
+        collection: "entries",
+        docID: "agent_row_1",
+        action: "set",
+        document: {
+          id: "agent_row_1",
+          collection: "entries",
+          value: { label: "Added by agent" },
+          time: { created: 1_700_000_003_000, updated: 1_700_000_003_000 },
+        },
+      },
+    },
+  ])
+  await expect(frame.locator("#rows li")).toHaveText(["Office coffee", "Added by agent"])
+
+  // A frame attempting to read another artifact's store is rejected by the bridge.
+  await frame.locator("#probe-cross").click()
+  await expect(frame.locator("#probe-out")).toHaveText("Artifact ID mismatch")
+})

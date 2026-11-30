@@ -29,6 +29,7 @@ const toolPaths = [
   "opencode.artifact_read",
   "opencode.artifact_update",
   "opencode.artifact_delete",
+  "opencode.artifact_data",
 ]
 
 // Each value is one global document, lowest priority first; undefined is a document whose experimental block leaves
@@ -464,6 +465,108 @@ describe("experimental.artifacts service and tools", () => {
             },
           },
         ])
+      }).pipe(Effect.provide(buildLayer([true], dir)))
+    }),
+  )
+
+  it.live("stores per-artifact JSON documents across republishes, emits live changes, enforces limits, and purges on delete", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-artifact-data-")).path
+
+      yield* Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        const bus = yield* Bus.Service
+        const registry = yield* Tool.Service
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({
+          location: Location.Ref.make({ directory: AbsolutePath.make(dir) }),
+        })
+
+        yield* registerToolPlugin(ArtifactTools.Plugin, {
+          event: { subscribe: () => Stream.never },
+        })
+
+        const created = yield* artifacts.create({
+          title: "Ledger",
+          files: { "index.html": "<h1>v1</h1>" },
+          sessionID: session.id,
+        })
+
+        const events = yield* bus
+          .subscribe([Artifact.Event.DataChanged])
+          .pipe(Stream.take(3), Stream.runCollect, Effect.forkChild({ startImmediately: true }))
+
+        // Write, patch, read, and list via the agent's artifact_data tool.
+        const setResult = (yield* callCodeMode(registry, session.id, "artifact_data", {
+          id: created.id,
+          action: "set",
+          collection: "entries",
+          docID: "row_1",
+          value: { label: "Domain", amount: 18, settled: false },
+        })) as { document: Artifact.DataDocument }
+        expect(setResult.document).toMatchObject({
+          id: "row_1",
+          collection: "entries",
+          value: { label: "Domain", amount: 18, settled: false },
+        })
+
+        const updatedResult = (yield* callCodeMode(registry, session.id, "artifact_data", {
+          id: created.id,
+          action: "update",
+          collection: "entries",
+          docID: "row_1",
+          value: { settled: true },
+        })) as { document: Artifact.DataDocument }
+        expect(updatedResult.document.value).toEqual({ label: "Domain", amount: 18, settled: true })
+
+        // Republishing the artifact preserves its data store.
+        yield* artifacts.update(created.id, { files: { "index.html": "<h1>v2</h1>" } })
+        const listResult = (yield* callCodeMode(registry, session.id, "artifact_data", {
+          id: created.id,
+          action: "list",
+          collection: "entries",
+        })) as { documents: Artifact.DataDocument[] }
+        expect(listResult.documents.map((item) => item.id)).toEqual(["row_1"])
+
+        // Delete emits a delete event and removes the document.
+        const delResult = (yield* callCodeMode(registry, session.id, "artifact_data", {
+          id: created.id,
+          action: "delete",
+          collection: "entries",
+          docID: "row_1",
+        })) as { deleted: boolean }
+        expect(delResult.deleted).toBe(true)
+        expect(yield* artifacts.data.get(created.id, "entries", "row_1")).toBeNull()
+
+        const received = Array.from(yield* Fiber.join(events))
+        expect(received.map((event) => [event.data.action, event.data.collection, event.data.docID])).toEqual([
+          ["set", "entries", "row_1"],
+          ["update", "entries", "row_1"],
+          ["delete", "entries", "row_1"],
+        ])
+
+        // Validation and limits: invalid collection, oversized document, and total bytes cap.
+        const badCollection = yield* artifacts.data.list(created.id, "../bad").pipe(Effect.flip)
+        expect(badCollection).toBeInstanceOf(Artifact.InvalidError)
+
+        const tooBig = yield* artifacts.data
+          .set(created.id, "entries", "huge", { payload: "x".repeat(Artifact.MaxDataDocumentBytes) })
+          .pipe(Effect.flip)
+        expect(tooBig).toBeInstanceOf(Artifact.InvalidError)
+        expect(tooBig.message).toContain("64 KB")
+
+        // Fill near the 1 MB total limit using 60 KB documents, then verify the next write fails clearly.
+        const chunk = "a".repeat(60 * 1024)
+        for (let i = 0; i < 17; i++) {
+          yield* artifacts.data.set(created.id, "bulk", `doc_${i}`, { chunk })
+        }
+        const overTotal = yield* artifacts.data.set(created.id, "bulk", "doc_over", { chunk }).pipe(Effect.flip)
+        expect(overTotal).toBeInstanceOf(Artifact.InvalidError)
+        expect(overTotal.message).toContain("1 MB")
+
+        // Deleting the artifact purges all of its stored data.
+        yield* artifacts.remove(created.id)
+        expect(yield* artifacts.data.list(created.id, "bulk").pipe(Effect.flip)).toBeInstanceOf(Artifact.NotFoundError)
       }).pipe(Effect.provide(buildLayer([true], dir)))
     }),
   )

@@ -8,6 +8,7 @@ import { showToast } from "@opencode/ui/toast"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { createKeyed, createLatest, usePlugin, type DialogHandle, type MountedSession } from "@opencode/plugin/gui"
 import type { ArtifactInfo } from "@opencode/client/promise"
+import { forwardArtifactDataChange, handleArtifactDataMessage, type ArtifactDataBridgeApi } from "./bridge"
 import type ArtifactsDefinition from "./index"
 
 type Props = {
@@ -118,7 +119,65 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
   const [reloads, setReloads] = createSignal(0)
   const [copied, setCopied] = createSignal(false)
   const [timer, setTimer] = createSignal<ReturnType<typeof setTimeout>>()
+  const [frame, setFrame] = createSignal<HTMLIFrameElement>()
   onCleanup(() => clearTimeout(timer()))
+
+  createKeyed(
+    () => {
+      const session = props.session()
+
+      return `${session.key}\u0000${session.directory}\u0000${props.artifactID}`
+    },
+    () => {
+      const session = props.session()
+      const artifacts = session.server.client.experimental.artifacts
+      const loc = { directory: session.directory }
+
+      const api: ArtifactDataBridgeApi = {
+        list: (collection) =>
+          artifacts.dataList({ artifactID: props.artifactID, collection, location: loc }).then((res) => res.data),
+        get: (collection, docID) =>
+          artifacts.dataGet({ artifactID: props.artifactID, collection, docID, location: loc }).then((res) => res.data),
+        set: (collection, docID, value) =>
+          artifacts
+            .dataSet({ artifactID: props.artifactID, collection, docID, location: loc, value })
+            .then((res) => res.data),
+        update: (collection, docID, value) =>
+          artifacts
+            .dataUpdate({ artifactID: props.artifactID, collection, docID, location: loc, value })
+            .then((res) => res.data),
+        delete: (collection, docID) =>
+          artifacts
+            .dataDelete({ artifactID: props.artifactID, collection, docID, location: loc })
+            .then((res) => res.data),
+      }
+
+      const onMessage = (event: MessageEvent) => {
+        void handleArtifactDataMessage({
+          source: event.source,
+          data: event.data,
+          expectedWindow: frame()?.contentWindow,
+          artifactID: props.artifactID,
+          api,
+        })
+      }
+
+      window.addEventListener("message", onMessage)
+      onCleanup(() => window.removeEventListener("message", onMessage))
+
+      onCleanup(
+        session.server.data.listen(({ details }) => {
+          if (details.type !== "artifact.data.changed" || details.data.artifactID !== props.artifactID) return
+          forwardArtifactDataChange(frame()?.contentWindow, {
+            collection: details.data.collection,
+            docID: details.data.docID,
+            action: details.data.action,
+            document: details.data.document,
+          })
+        }),
+      )
+    },
+  )
 
   // Versions are served from this server only for the local provider; another provider's URL is its own.
   const local = () => info()?.provider === "local"
@@ -371,6 +430,7 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
               <Show when={src()}>
                 {(href) => (
                   <iframe
+                    ref={setFrame}
                     class="block min-h-0 w-full flex-1 border-0 bg-white"
                     title={current().title}
                     src={href()}

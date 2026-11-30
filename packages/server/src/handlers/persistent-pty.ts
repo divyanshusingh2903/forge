@@ -63,6 +63,35 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
         artifact.restore(ctx.params.artifactID, ctx.params.version, ctx.query, ctx.payload, ctx.request),
       )
       .handle("artifacts.viewToken", (ctx) => artifact.viewToken(ctx.params.artifactID, ctx.query, ctx.request))
+      .handle("artifacts.dataList", (ctx) =>
+        artifact.dataList(ctx.params.artifactID, ctx.params.collection, ctx.query, ctx.request),
+      )
+      .handle("artifacts.dataGet", (ctx) =>
+        artifact.dataGet(ctx.params.artifactID, ctx.params.collection, ctx.params.docID, ctx.query, ctx.request),
+      )
+      .handle("artifacts.dataSet", (ctx) =>
+        artifact.dataSet(
+          ctx.params.artifactID,
+          ctx.params.collection,
+          ctx.params.docID,
+          ctx.query,
+          ctx.payload,
+          ctx.request,
+        ),
+      )
+      .handle("artifacts.dataUpdate", (ctx) =>
+        artifact.dataUpdate(
+          ctx.params.artifactID,
+          ctx.params.collection,
+          ctx.params.docID,
+          ctx.query,
+          ctx.payload,
+          ctx.request,
+        ),
+      )
+      .handle("artifacts.dataDelete", (ctx) =>
+        artifact.dataDelete(ctx.params.artifactID, ctx.params.collection, ctx.params.docID, ctx.query, ctx.request),
+      )
       .handleRaw("artifacts.view", (ctx) => artifact.view(ctx.params.artifactID, ctx.query, ctx.request))
       .handleRaw("artifacts.viewTokenized", (ctx) =>
         artifact.viewTokenized(ctx.params.artifactID, ctx.params.token, ctx.query, ctx.request),

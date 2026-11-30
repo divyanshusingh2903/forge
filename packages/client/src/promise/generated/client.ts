@@ -281,6 +281,16 @@ import type {
   ExperimentalArtifactsRestoreOutput,
   ExperimentalArtifactsViewTokenInput,
   ExperimentalArtifactsViewTokenOutput,
+  ExperimentalArtifactsDataListInput,
+  ExperimentalArtifactsDataListOutput,
+  ExperimentalArtifactsDataGetInput,
+  ExperimentalArtifactsDataGetOutput,
+  ExperimentalArtifactsDataSetInput,
+  ExperimentalArtifactsDataSetOutput,
+  ExperimentalArtifactsDataUpdateInput,
+  ExperimentalArtifactsDataUpdateOutput,
+  ExperimentalArtifactsDataDeleteInput,
+  ExperimentalArtifactsDataDeleteOutput,
   ExperimentalArtifactsViewInput,
   ExperimentalArtifactsViewOutput,
   ExperimentalArtifactsViewTokenizedInput,
@@ -1796,6 +1806,68 @@ export function make(options: ClientOptions) {
             {
               method: "POST",
               path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/view-token`,
+              query: { location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        dataList: (input: ExperimentalArtifactsDataListInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsDataListOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/data/${encodeURIComponent(input.collection)}`,
+              query: { location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        dataGet: (input: ExperimentalArtifactsDataGetInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsDataGetOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/data/${encodeURIComponent(input.collection)}/${encodeURIComponent(input.docID)}`,
+              query: { location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        dataSet: (input: ExperimentalArtifactsDataSetInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsDataSetOutput>(
+            {
+              method: "PUT",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/data/${encodeURIComponent(input.collection)}/${encodeURIComponent(input.docID)}`,
+              query: { location: input["location"] },
+              body: { value: input["value"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        dataUpdate: (input: ExperimentalArtifactsDataUpdateInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsDataUpdateOutput>(
+            {
+              method: "PATCH",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/data/${encodeURIComponent(input.collection)}/${encodeURIComponent(input.docID)}`,
+              query: { location: input["location"] },
+              body: { value: input["value"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        dataDelete: (input: ExperimentalArtifactsDataDeleteInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsDataDeleteOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/data/${encodeURIComponent(input.collection)}/${encodeURIComponent(input.docID)}`,
               query: { location: input["location"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404, 503],

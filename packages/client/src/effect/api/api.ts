@@ -2178,6 +2178,7 @@ export type EventSubscribeInput = {
         | "artifact.item.created"
         | "artifact.item.updated"
         | "artifact.item.deleted"
+        | "artifact.data.changed"
         | "git.changed"
         | "session.status"
         | "session.idle"
@@ -2627,6 +2628,77 @@ export type ExperimentalArtifactsViewTokenOperation<E = never> = (
   input: ExperimentalArtifactsViewTokenInput,
 ) => Effect.Effect<ExperimentalArtifactsViewTokenOutput, E>
 
+export type ExperimentalArtifactsDataListInput = {
+  readonly artifactID: Artifact.ID
+  readonly collection: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalArtifactsDataListOutput = {
+  readonly location: Location.PublicRef
+  readonly data: ReadonlyArray<Artifact.DataDocument>
+}
+export type ExperimentalArtifactsDataListOperation<E = never> = (
+  input: ExperimentalArtifactsDataListInput,
+) => Effect.Effect<ExperimentalArtifactsDataListOutput, E>
+
+export type ExperimentalArtifactsDataGetInput = {
+  readonly artifactID: Artifact.ID
+  readonly collection: string
+  readonly docID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalArtifactsDataGetOutput = {
+  readonly location: Location.PublicRef
+  readonly data: Artifact.DataDocument | null
+}
+export type ExperimentalArtifactsDataGetOperation<E = never> = (
+  input: ExperimentalArtifactsDataGetInput,
+) => Effect.Effect<ExperimentalArtifactsDataGetOutput, E>
+
+export type ExperimentalArtifactsDataSetInput = {
+  readonly artifactID: Artifact.ID
+  readonly collection: string
+  readonly docID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly value: { readonly [x: string]: Schema.Json }
+}
+export type ExperimentalArtifactsDataSetOutput = {
+  readonly location: Location.PublicRef
+  readonly data: Artifact.DataDocument
+}
+export type ExperimentalArtifactsDataSetOperation<E = never> = (
+  input: ExperimentalArtifactsDataSetInput,
+) => Effect.Effect<ExperimentalArtifactsDataSetOutput, E>
+
+export type ExperimentalArtifactsDataUpdateInput = {
+  readonly artifactID: Artifact.ID
+  readonly collection: string
+  readonly docID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly value: { readonly [x: string]: Schema.Json }
+}
+export type ExperimentalArtifactsDataUpdateOutput = {
+  readonly location: Location.PublicRef
+  readonly data: Artifact.DataDocument
+}
+export type ExperimentalArtifactsDataUpdateOperation<E = never> = (
+  input: ExperimentalArtifactsDataUpdateInput,
+) => Effect.Effect<ExperimentalArtifactsDataUpdateOutput, E>
+
+export type ExperimentalArtifactsDataDeleteInput = {
+  readonly artifactID: Artifact.ID
+  readonly collection: string
+  readonly docID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalArtifactsDataDeleteOutput = {
+  readonly location: Location.PublicRef
+  readonly data: Artifact.DataDeleteResult
+}
+export type ExperimentalArtifactsDataDeleteOperation<E = never> = (
+  input: ExperimentalArtifactsDataDeleteInput,
+) => Effect.Effect<ExperimentalArtifactsDataDeleteOutput, E>
+
 export type ExperimentalArtifactsViewTokenizedInput = {
   readonly artifactID: Artifact.ID
   readonly token: string
@@ -2682,6 +2754,11 @@ export interface ExperimentalApi<E = never> {
     readonly version: ExperimentalArtifactsVersionOperation<E>
     readonly restore: ExperimentalArtifactsRestoreOperation<E>
     readonly viewToken: ExperimentalArtifactsViewTokenOperation<E>
+    readonly dataList: ExperimentalArtifactsDataListOperation<E>
+    readonly dataGet: ExperimentalArtifactsDataGetOperation<E>
+    readonly dataSet: ExperimentalArtifactsDataSetOperation<E>
+    readonly dataUpdate: ExperimentalArtifactsDataUpdateOperation<E>
+    readonly dataDelete: ExperimentalArtifactsDataDeleteOperation<E>
     readonly viewTokenized: ExperimentalArtifactsViewTokenizedOperation<E>
     readonly viewVersionTokenized: ExperimentalArtifactsViewVersionTokenizedOperation<E>
   }

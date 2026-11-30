@@ -16,6 +16,7 @@ import {
 import { Effect } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
+import { injectArtifactBridge } from "../artifact-bridge"
 import { ServerAuth } from "../auth"
 import { awaitPlugins, locationErrors, requestRef, response } from "../location"
 import { missingSession } from "./session-error"
@@ -135,13 +136,14 @@ export const makeArtifact = Effect.gen(function* () {
             Effect.fail(new FileNotFoundError({ path: error.path, message: error.message })),
           ),
         )
-        return HttpServerResponse.uint8Array(file.bytes, {
+        const body = file.mime.startsWith("text/html") ? injectArtifactBridge(file.bytes, artifactID) : file.bytes
+        return HttpServerResponse.uint8Array(body, {
           status: 200,
           contentType: file.mime,
           headers: {
             "access-control-allow-origin": "*",
             "cache-control": "private, no-cache",
-            "content-security-policy": "sandbox allow-scripts",
+            "content-security-policy": "sandbox allow-scripts allow-forms allow-popups allow-modals",
             "referrer-policy": "no-referrer",
             "x-content-type-options": "nosniff",
           },
@@ -297,6 +299,87 @@ export const makeArtifact = Effect.gen(function* () {
           yield* artifacts.info(artifactID)
           const token = ServerAuth.issueArtifactView(auth, artifactID) ?? "unauthenticated"
           return yield* response(Effect.succeed({ token, expiresIn: ServerAuth.ARTIFACT_VIEW_TTL_SECONDS }))
+        }),
+      ).pipe(mapCommon),
+
+    dataList: (
+      artifactID: Artifact.ID,
+      collection: string,
+      query: { readonly location?: { readonly directory?: string } },
+      request: HttpServerRequest.HttpServerRequest,
+    ) =>
+      inLocation(
+        request,
+        { location: query.location, artifactID },
+        Effect.gen(function* () {
+          const artifacts = yield* Artifact.Service
+          return yield* response(artifacts.data.list(artifactID, collection))
+        }),
+      ).pipe(mapCommon),
+
+    dataGet: (
+      artifactID: Artifact.ID,
+      collection: string,
+      docID: string,
+      query: { readonly location?: { readonly directory?: string } },
+      request: HttpServerRequest.HttpServerRequest,
+    ) =>
+      inLocation(
+        request,
+        { location: query.location, artifactID },
+        Effect.gen(function* () {
+          const artifacts = yield* Artifact.Service
+          return yield* response(artifacts.data.get(artifactID, collection, docID))
+        }),
+      ).pipe(mapCommon),
+
+    dataSet: (
+      artifactID: Artifact.ID,
+      collection: string,
+      docID: string,
+      query: { readonly location?: { readonly directory?: string } },
+      payload: Artifact.DataWriteInput,
+      request: HttpServerRequest.HttpServerRequest,
+    ) =>
+      inLocation(
+        request,
+        { location: query.location, artifactID },
+        Effect.gen(function* () {
+          const artifacts = yield* Artifact.Service
+          return yield* response(artifacts.data.set(artifactID, collection, docID, payload.value))
+        }),
+      ).pipe(mapCommon),
+
+    dataUpdate: (
+      artifactID: Artifact.ID,
+      collection: string,
+      docID: string,
+      query: { readonly location?: { readonly directory?: string } },
+      payload: Artifact.DataWriteInput,
+      request: HttpServerRequest.HttpServerRequest,
+    ) =>
+      inLocation(
+        request,
+        { location: query.location, artifactID },
+        Effect.gen(function* () {
+          const artifacts = yield* Artifact.Service
+          return yield* response(artifacts.data.update(artifactID, collection, docID, payload.value))
+        }),
+      ).pipe(mapCommon),
+
+    dataDelete: (
+      artifactID: Artifact.ID,
+      collection: string,
+      docID: string,
+      query: { readonly location?: { readonly directory?: string } },
+      request: HttpServerRequest.HttpServerRequest,
+    ) =>
+      inLocation(
+        request,
+        { location: query.location, artifactID },
+        Effect.gen(function* () {
+          const artifacts = yield* Artifact.Service
+          return yield* response(artifacts.data.delete(artifactID, collection, docID))
         }),
       ).pipe(mapCommon),
 

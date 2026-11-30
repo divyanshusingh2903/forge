@@ -81,6 +81,29 @@ export const ViewToken = Schema.Struct({
   expiresIn: PositiveInt,
 }).annotate({ identifier: "Artifact.ViewToken" })
 
+export interface DataDocument extends Schema.Schema.Type<typeof DataDocument> {}
+export const DataDocument = Schema.Struct({
+  id: Schema.String,
+  collection: Schema.String,
+  value: Schema.Record(Schema.String, Schema.Json),
+  time: Time,
+}).annotate({ identifier: "Artifact.DataDocument" })
+
+export const DataAction = Schema.Literals(["set", "update", "delete"]).annotate({
+  identifier: "Artifact.DataAction",
+})
+export type DataAction = typeof DataAction.Type
+
+export interface DataWriteInput extends Schema.Schema.Type<typeof DataWriteInput> {}
+export const DataWriteInput = Schema.Struct({
+  value: Schema.Record(Schema.String, Schema.Json),
+}).annotate({ identifier: "Artifact.DataWriteInput" })
+
+export interface DataDeleteResult extends Schema.Schema.Type<typeof DataDeleteResult> {}
+export const DataDeleteResult = Schema.Struct({
+  deleted: Schema.Boolean,
+}).annotate({ identifier: "Artifact.DataDeleteResult" })
+
 export interface CreateInput extends Schema.Schema.Type<typeof CreateInput> {}
 export const CreateInput = Schema.Struct({
   title: Schema.String,
@@ -116,10 +139,22 @@ const ItemDeleted = ephemeral({
   type: "artifact.item.deleted",
   schema: { artifactID: ID, sessionID: SessionID.pipe(optional) },
 })
+const DataChanged = ephemeral({
+  type: "artifact.data.changed",
+  schema: {
+    artifactID: ID,
+    sessionID: SessionID.pipe(optional),
+    collection: Schema.String,
+    docID: Schema.String,
+    action: DataAction,
+    document: DataDocument.pipe(optional),
+  },
+})
 export const Event = {
   Updated,
   ItemCreated,
   ItemUpdated,
   ItemDeleted,
-  Definitions: inventory(Updated, ItemCreated, ItemUpdated, ItemDeleted),
+  DataChanged,
+  Definitions: inventory(Updated, ItemCreated, ItemUpdated, ItemDeleted, DataChanged),
 }
