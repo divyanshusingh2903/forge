@@ -2,6 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode } from "@opencode/client"
+import { Artifact } from "@opencode/core/artifact"
 import { Effect, Option } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -114,6 +115,24 @@ export default {
           "assets/app.js": "window.VERSION = 1",
         },
       })
+
+      // Oversized create and update fail with an actionable InvalidRequestError
+      await expect(
+        api.experimental.artifacts.create({
+          location: { directory: enabled },
+          sessionID: session.id,
+          title: "Oversized",
+          files: { "index.html": "x".repeat(Artifact.MaxBytes + 1) },
+        }),
+      ).rejects.toMatchObject({ _tag: "InvalidRequestError", kind: "artifact_invalid", field: "files" })
+
+      await expect(
+        api.experimental.artifacts.update({
+          location: { directory: enabled },
+          artifactID: created.data.id,
+          files: { "index.html": "x".repeat(Artifact.MaxBytes + 1) },
+        }),
+      ).rejects.toMatchObject({ _tag: "InvalidRequestError", kind: "artifact_invalid", field: "files" })
       expect(created.data).toMatchObject({
         provider: "local",
         sessionID: session.id,

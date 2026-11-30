@@ -167,12 +167,17 @@ describe("experimental.artifacts service and tools", () => {
         expect(listings.map((item) => item.path)).toEqual(expect.arrayContaining(toolPaths))
         const rawTools = yield* registry.list()
         const createTool = rawTools.find((item) => item.id === "opencode_artifact_create")
+        const updateTool = rawTools.find((item) => item.id === "opencode_artifact_update")
         expect(createTool?.description).toContain(
           "Default provider (cloudflare [static, server-code, sqlite, durable-objects]): Artifacts deploy to Cloudflare with SQLite and Durable Objects.",
         )
         expect(createTool?.description).toContain(
           "Other active providers (pass provider to override): local [static].",
         )
+        expect(createTool?.description).toContain("prefers-color-scheme: dark")
+        expect(createTool?.description).toContain("5 MB")
+        expect(updateTool?.description).toContain("artifact_read")
+        expect(updateTool?.description).toContain("version history")
 
         const createdInfo = (yield* callCodeMode(registry, session.id, "artifact_create", {
           title: "Flamegraph report",
@@ -222,6 +227,35 @@ describe("experimental.artifacts service and tools", () => {
           })
           .pipe(Effect.flip)
         expect(traversal).toBeInstanceOf(Artifact.InvalidError)
+
+        // Reject artifacts exceeding the 5 MB total size limit on both create and update, and accept the exact limit
+        const oversizedCreate = yield* artifacts
+          .create({
+            title: "Too large",
+            files: { "index.html": "a".repeat(Artifact.MaxBytes + 1) },
+          })
+          .pipe(Effect.flip)
+        expect(oversizedCreate).toBeInstanceOf(Artifact.InvalidError)
+        expect(oversizedCreate.message).toContain("5 MB")
+        expect(oversizedCreate.message).toContain("5.01 MB")
+
+        const exactLimit = yield* artifacts.create({
+          title: "Exact limit",
+          files: { "index.html": "a".repeat(Artifact.MaxBytes) },
+        })
+        expect(exactLimit.version).toBe(1)
+
+        const oversizedUpdate = yield* artifacts
+          .update(exactLimit.id, {
+            files: {
+              "index.html": "a".repeat(Artifact.MaxBytes - 10),
+              "assets/extra.js": "b".repeat(11),
+            },
+          })
+          .pipe(Effect.flip)
+        expect(oversizedUpdate).toBeInstanceOf(Artifact.InvalidError)
+        expect(oversizedUpdate.message).toContain("5 MB")
+        expect(oversizedUpdate.message).toContain("2 files")
       }).pipe(Effect.provide(buildLayer([true], dir)))
     }),
   )

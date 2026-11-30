@@ -36,6 +36,8 @@ export const LocalProviderID = ProviderID.make("local")
 const ItemPrefix = "artifact:item:"
 /** Versions kept per artifact. Publishing past it drops the oldest; the latest is never dropped. */
 export const MaxVersions = 50
+/** Maximum total encoded byte size across all files in one artifact (5 MiB). */
+export const MaxBytes = 5 * 1024 * 1024
 
 export interface ProviderCreateInput {
   readonly id: ID
@@ -651,8 +653,25 @@ function normalizeFiles(files: Readonly<Record<string, Uint8Array>>) {
       const clean = yield* normalizePath(rawPath)
       normalized.set(clean, content)
     }
+    const totalBytes = Array.from(normalized.values()).reduce((sum, content) => sum + content.byteLength, 0)
+    if (totalBytes > MaxBytes) {
+      return yield* new InvalidError({
+        reason: `Artifact exceeds the ${formatLimit(MaxBytes)} size limit (${formatSize(totalBytes)} across ${normalized.size} file${normalized.size === 1 ? "" : "s"}). Reduce file sizes, remove unneeded assets, or load external libraries from a pinned CDN.`,
+        field: "files",
+      })
+    }
     return Object.fromEntries(normalized)
   })
+}
+
+function formatLimit(bytes: number) {
+  const mib = bytes / (1024 * 1024)
+  return `${Number.isInteger(mib) ? mib : mib.toFixed(2)} MB`
+}
+
+function formatSize(bytes: number) {
+  const mib = Math.ceil((bytes / (1024 * 1024)) * 100) / 100
+  return `${Number.isInteger(mib) ? mib : mib.toFixed(2)} MB`
 }
 
 function resolveEntry(files: Readonly<Record<string, Uint8Array>>, requested?: string) {
