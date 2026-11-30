@@ -473,6 +473,7 @@ it.live(
         const servedHtml = await viewResponse.text()
         expect(servedHtml).toContain("data-forge-artifact-bridge")
         expect(servedHtml).toContain("forge.artifact.data")
+        expect(servedHtml).toContain("forge.artifact.comment")
         const stored = await api.experimental.artifacts.get({
           location: { directory: workspace },
           artifactID: created.data.id,

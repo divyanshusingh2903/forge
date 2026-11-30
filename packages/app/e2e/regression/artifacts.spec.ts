@@ -647,3 +647,119 @@ test("ledger artifact persists rows via window.forge.data across reload and repu
   await frame.locator("#probe-cross").click()
   await expect(frame.locator("#probe-out")).toHaveText("Artifact ID mismatch")
 })
+
+test("comment mode picks elements with keyboard without breaking page scripts, attaches a revision prompt, tracks older-version comments, and resolves", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const artifactID = "art_comment"
+  const prompts: string[] = []
+
+  const commentPageHtml = (heading: string) => `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Demo</title></head>
+<body>
+  <h1 id="hero">${heading}</h1>
+  <button id="counter" type="button">Clicks: 0</button>
+  <script>
+    let count = 0;
+    const btn = document.getElementById("counter");
+    btn.addEventListener("click", () => {
+      count += 1;
+      btn.textContent = "Clicks: " + count;
+    });
+  </script>
+</body>
+</html>`
+
+  const demo: MockArtifact = {
+    id: artifactID,
+    sessionID: "ses_artifactcomment",
+    title: "Demo",
+    created: 1_700_000_001_000,
+    updated: 1_700_000_001_000,
+    versions: [
+      {
+        version: 1,
+        title: "Demo",
+        entry: "index.html",
+        files: { "index.html": commentPageHtml("Hero v1") },
+        created: 1_700_000_001_000,
+      },
+    ],
+  }
+
+  const workspace = await openSession(page, {
+    name: "ArtifactComment",
+    artifacts: { items: [demo] },
+    seed: { panes: { ses_artifactcomment: { review: true } } },
+    onPrompt: (input) => {
+      prompts.push(JSON.stringify(input))
+    },
+  })
+
+  const panel = page.locator("#review-panel")
+  await panel.getByRole("button", { name: /^Artifacts/ }).click()
+  await panel.getByRole("button", { name: "Open Demo", exact: true }).click()
+
+  const frame = panel.frameLocator('iframe[title="Demo"]')
+  await expect(frame.getByRole("heading", { name: "Hero v1" })).toBeVisible()
+
+  // Turn on Comment mode and pick the second element (#counter) using keyboard only (ArrowDown + Enter).
+  await panel.getByRole("button", { name: "Comment on artifact", exact: true }).click()
+  await expect(panel.locator('[data-slot="artifacts-comment-banner"]')).toBeVisible()
+  await expect(frame.locator('[data-forge-picker="1"]').first()).toBeVisible()
+  await page.keyboard.press("ArrowDown")
+  await page.keyboard.press("Enter")
+
+  // Picking #counter must NOT have triggered the page's own click handler.
+  await expect(frame.locator("#counter")).toHaveText("Clicks: 0")
+
+  // Comment form opens with the picked selector and submits with Enter.
+  const form = panel.locator('[data-slot="artifacts-comment-form"]')
+  await expect(form).toBeVisible()
+  await expect(form).toContainText("#counter")
+  await expect(form).toContainText("v1")
+  const textarea = form.getByRole("textbox", { name: "Comment on artifact" })
+  await expect(textarea).toBeFocused()
+  await textarea.fill("Make this button larger")
+  await textarea.press("Enter")
+
+  // Open comment is recorded on v1, and the page's own click script still works normally afterwards.
+  const commentList = panel.locator('[data-slot="artifacts-comments"]')
+  await expect(commentList).toContainText("#counter")
+  await expect(commentList).toContainText("Make this button larger")
+  await expect(commentList).toContainText("v1")
+
+  await frame.locator("#counter").click()
+  await expect(frame.locator("#counter")).toHaveText("Clicks: 1")
+
+  // Sending the prompt delivers the attached note naming artifact ID, version, selector, and quoted element text.
+  await page.getByRole("button", { name: "Send", exact: true }).click()
+  await expect.poll(() => prompts.length).toBe(1)
+  expect(prompts[0]).toContain(artifactID)
+  expect(prompts[0]).toContain("version 1")
+  expect(prompts[0]).toContain("#counter")
+  expect(prompts[0]).toContain("Clicks: 0")
+  expect(prompts[0]).toContain("Make this button larger")
+
+  // After the agent republishes v2, the open comment stays on v1 (marked as older) and can be resolved.
+  demo.versions.push({
+    version: 2,
+    title: "Demo",
+    entry: "index.html",
+    files: { "index.html": commentPageHtml("Hero v2") },
+    created: 1_700_000_002_000,
+  })
+  demo.updated = 1_700_000_002_000
+  await workspace.push([artifactEvent("artifact.item.updated", demo)])
+  await expect(frame.getByRole("heading", { name: "Hero v2" })).toBeVisible()
+
+  const olderButton = commentList.getByRole("button", { name: "From v1 (older)", exact: true })
+  await expect(olderButton).toBeVisible()
+  await olderButton.click()
+  await expect(frame.getByRole("heading", { name: "Hero v1" })).toBeVisible()
+
+  await commentList.getByRole("button", { name: "Resolve", exact: true }).click()
+  await expect(commentList).toHaveCount(0)
+})

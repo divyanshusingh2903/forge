@@ -16,6 +16,7 @@ import {
 } from "@opencode/plugin/gui"
 import { BuiltinArtifactActions } from "@opencode/plugin/gui/builtin"
 import type { ArtifactInfo } from "@opencode/client/promise"
+import type { ArtifactComment } from "./comment"
 import { parseArtifactViewHref } from "./href"
 import type ArtifactsDefinition from "./index"
 
@@ -152,6 +153,13 @@ const setup: Plugin.Setup<typeof ArtifactsDefinition> = (ctx) => {
             setPinned(pinKey(session, removed), undefined)
 
             if (mobileSelected[key] === removed) setMobileSelected(key, undefined)
+            const store = ctx.stores.comments(session)
+            const stored = store.value?.items ?? []
+
+            if (stored.some((item) => item.artifactID === removed)) {
+              store.set({ items: stored.filter((item) => item.artifactID !== removed) })
+            }
+
             setStates(key, (current) => ({
               enabled: current?.enabled,
               items: (current?.items ?? []).filter((item) => item.id !== removed),
@@ -317,6 +325,7 @@ const setup: Plugin.Setup<typeof ArtifactsDefinition> = (ctx) => {
           mobile={props.tab.id === PANEL}
           id={props.tab.id}
           session={() => props.session}
+          screen={props.screen}
           items={() => state(props.session).items}
           loaded={() => state(props.session).enabled !== undefined}
           find={(id) => find(props.session, id)}
@@ -326,6 +335,23 @@ const setup: Plugin.Setup<typeof ArtifactsDefinition> = (ctx) => {
           onMobileSelect={(id) => {
             if (id) setPinnedVersion(props.session, id, undefined)
             setMobileSelected(props.session.key, id)
+          }}
+          comments={(artifactID) =>
+            (ctx.stores.comments(props.session).value?.items ?? []).filter(
+              (item) => item.artifactID === artifactID && !item.resolved,
+            )
+          }
+          onAddComment={(comment: ArtifactComment) => {
+            const store = ctx.stores.comments(props.session)
+            store.set({ items: [...(store.value?.items ?? []), comment] })
+          }}
+          onResolveComment={(commentID: string) => {
+            const store = ctx.stores.comments(props.session)
+            store.set({
+              items: (store.value?.items ?? []).map((item) =>
+                item.id === commentID ? { ...item, resolved: true } : item,
+              ),
+            })
           }}
           onOpen={(id) => openArtifact(props.session, id)}
           onDeleted={(id) => layout.close(`${ctx.id}:${id}`, props.session)}

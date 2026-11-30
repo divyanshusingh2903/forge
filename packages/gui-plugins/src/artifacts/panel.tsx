@@ -6,9 +6,24 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Select } from "@opencode/ui/select"
 import { showToast } from "@opencode/ui/toast"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { createKeyed, createLatest, usePlugin, type DialogHandle, type MountedSession } from "@opencode/plugin/gui"
+import {
+  createKeyed,
+  createLatest,
+  usePlugin,
+  type DialogHandle,
+  type MountedSession,
+  type SessionScreen,
+} from "@opencode/plugin/gui"
 import type { ArtifactInfo } from "@opencode/client/promise"
+import { uuid } from "@opencode/util/uuid"
 import { forwardArtifactDataChange, handleArtifactDataMessage, type ArtifactDataBridgeApi } from "./bridge"
+import {
+  artifactCommentNote,
+  parseArtifactCommentMessage,
+  setArtifactCommentMode,
+  type ArtifactComment,
+  type PickedArtifactTarget,
+} from "./comment"
 import type ArtifactsDefinition from "./index"
 
 type Props = {
@@ -19,6 +34,7 @@ type Props = {
   /** The tab id; the artifact id for an artifact tab. */
   id: string
   session: () => MountedSession
+  screen: SessionScreen
   items: () => readonly ArtifactInfo[]
   /** The server answered at least once, so a missing artifact is known to be gone. */
   loaded: () => boolean
@@ -27,6 +43,9 @@ type Props = {
   onPin: (id: string, version: number | undefined) => void
   mobileSelected: () => string | undefined
   onMobileSelect: (id: string | undefined) => void
+  comments: (artifactID: string) => readonly ArtifactComment[]
+  onAddComment: (comment: ArtifactComment) => void
+  onResolveComment: (commentID: string) => void
   onOpen: (id: string) => void
   onDeleted: (id: string) => void
 }
@@ -120,7 +139,62 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
   const [copied, setCopied] = createSignal(false)
   const [timer, setTimer] = createSignal<ReturnType<typeof setTimeout>>()
   const [frame, setFrame] = createSignal<HTMLIFrameElement>()
+  const [commenting, setCommenting] = createSignal(false)
+  const [picked, setPicked] = createSignal<{ readonly version: number; readonly target: PickedArtifactTarget }>()
+  const [draft, setDraft] = createSignal("")
+  const [commentsOpen, setCommentsOpen] = createSignal(true)
+  const [commentInput, setCommentInput] = createSignal<HTMLTextAreaElement>()
   onCleanup(() => clearTimeout(timer()))
+
+  const openComments = () => props.comments(props.artifactID)
+
+  const toggleCommenting = (next?: boolean) => {
+    const enabled = next ?? !commenting()
+
+    if (enabled && mode() !== "page") setMode("page")
+
+    if (enabled) setPicked(undefined)
+    setCommenting(enabled)
+    const target = frame()
+    setArtifactCommentMode(target?.contentWindow, enabled)
+
+    if (enabled) target?.focus()
+  }
+
+  const submitComment = () => {
+    const selection = picked()
+    const current = info()
+    const text = draft().trim()
+
+    if (!selection || !current || !text) return
+    const commentID = uuid()
+
+    props.screen.composer.attach(
+      artifactCommentNote({
+        origin: ctx.id,
+        artifactID: props.artifactID,
+        title: current.title,
+        version: selection.version,
+        target: selection.target,
+        comment: text,
+        subtitle: ctx.t("view.commentSubtitle", { title: current.title, version: selection.version }),
+        commentID,
+      }),
+    )
+    props.onAddComment({
+      id: commentID,
+      artifactID: props.artifactID,
+      version: selection.version,
+      target: selection.target,
+      comment: text,
+      created: Date.now(),
+      resolved: false,
+    })
+    setPicked(undefined)
+    setDraft("")
+    setCommentsOpen(true)
+    props.screen.composer.focus()
+  }
 
   createKeyed(
     () => {
@@ -153,17 +227,41 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
       }
 
       const onMessage = (event: MessageEvent) => {
+        const expectedWindow = frame()?.contentWindow
+
+        const commentMsg = parseArtifactCommentMessage({
+          source: event.source,
+          data: event.data,
+          expectedWindow,
+          artifactID: props.artifactID,
+        })
+
+        if (commentMsg) {
+          setCommenting(false)
+
+          if (commentMsg.kind === "pick") {
+            setPicked({ version: shown() ?? info()?.version ?? 1, target: commentMsg.target })
+            setDraft("")
+            requestAnimationFrame(() => commentInput()?.focus())
+          }
+
+          return
+        }
+
         void handleArtifactDataMessage({
           source: event.source,
           data: event.data,
-          expectedWindow: frame()?.contentWindow,
+          expectedWindow,
           artifactID: props.artifactID,
           api,
         })
       }
 
       window.addEventListener("message", onMessage)
-      onCleanup(() => window.removeEventListener("message", onMessage))
+      onCleanup(() => {
+        setArtifactCommentMode(frame()?.contentWindow, false)
+        window.removeEventListener("message", onMessage)
+      })
 
       onCleanup(
         session.server.data.listen(({ details }) => {
@@ -379,11 +477,39 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
                   valueClass="text-[12px]"
                 />
               </Show>
-              <ToolbarButton icon="refresh" label={ctx.t("view.reload")} onClick={() => setReloads((value) => value + 1)} />
+              <Show when={local()}>
+                <ToolbarButton
+                  icon="select-element"
+                  label={commenting() ? ctx.t("view.commentStop") : ctx.t("view.comment")}
+                  pressed={commenting()}
+                  onClick={() => toggleCommenting()}
+                />
+              </Show>
+              <Show when={openComments().length > 0}>
+                <Button
+                  size="small"
+                  variant="ghost-muted"
+                  aria-expanded={commentsOpen()}
+                  onClick={() => setCommentsOpen((value) => !value)}
+                >
+                  {ctx.plural("view.comments", openComments().length)}
+                </Button>
+              </Show>
+              <ToolbarButton
+                icon="refresh"
+                label={ctx.t("view.reload")}
+                onClick={() => {
+                  toggleCommenting(false)
+                  setReloads((value) => value + 1)
+                }}
+              />
               <ToolbarButton
                 icon={mode() === "page" ? "code" : "eye"}
                 label={mode() === "page" ? ctx.t("view.source") : ctx.t("view.preview")}
-                onClick={() => setMode((value) => (value === "page" ? "source" : "page"))}
+                onClick={() => {
+                  toggleCommenting(false)
+                  setMode((value) => (value === "page" ? "source" : "page"))
+                }}
               />
               <ToolbarButton
                 icon={copied() ? "check" : "copy"}
@@ -402,6 +528,131 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
               />
               <ToolbarButton icon="trash" label={ctx.t("view.delete")} onClick={remove} />
             </div>
+
+            <Show when={commenting()}>
+              <div
+                data-slot="artifacts-comment-banner"
+                role="status"
+                class="flex shrink-0 items-center gap-2 border-b border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-1.5 text-[12px] text-v2-text-text-muted"
+              >
+                <span class="min-w-0 flex-1">{ctx.t("view.commentHint")}</span>
+                <Button size="small" variant="neutral" onClick={() => toggleCommenting(false)}>
+                  {ctx.t("view.commentCancel")}
+                </Button>
+              </div>
+            </Show>
+
+            <Show when={picked()}>
+              {(selection) => (
+                <form
+                  data-slot="artifacts-comment-form"
+                  class="flex shrink-0 flex-col gap-2 border-b border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    submitComment()
+                  }}
+                >
+                  <div class="flex items-center gap-2 text-[12px] text-v2-text-text-muted">
+                    <Icon name="select-element" size="small" class="shrink-0" />
+                    <span class="min-w-0 flex-1 truncate font-[family-name:var(--font-family-mono)] text-v2-text-text-base">
+                      {(() => {
+                        const target = selection().target
+
+                        return target.kind === "element" ? target.selector || target.label : target.label
+                      })()}
+                    </span>
+                    <span class="shrink-0">{ctx.t("view.commentVersion", { version: selection().version })}</span>
+                  </div>
+                  <Show when={selection().target.text}>
+                    {(snippet) => (
+                      <p class="truncate text-[12px] text-v2-text-text-muted">“{snippet()}”</p>
+                    )}
+                  </Show>
+                  <textarea
+                    ref={setCommentInput}
+                    rows={2}
+                    aria-label={ctx.t("view.comment")}
+                    placeholder={ctx.t("view.commentPlaceholder")}
+                    value={draft()}
+                    class="w-full resize-none rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-layer-02 px-2.5 py-1.5 text-[13px] text-v2-text-text-base placeholder:text-v2-text-text-faint focus:border-v2-border-border-strong focus:outline-none"
+                    onInput={(event) => setDraft(event.currentTarget.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault()
+                        setPicked(undefined)
+
+                        return
+                      }
+
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault()
+                        submitComment()
+                      }
+                    }}
+                  />
+                  <div class="flex items-center justify-end gap-1.5">
+                    <Button size="small" variant="neutral" type="button" onClick={() => setPicked(undefined)}>
+                      {ctx.t("view.commentCancel")}
+                    </Button>
+                    <Button size="small" variant="contrast" type="submit" disabled={!draft().trim()}>
+                      {ctx.t("view.commentAttach")}
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </Show>
+
+            <Show when={openComments().length > 0 && commentsOpen()}>
+              <ul
+                data-slot="artifacts-comments"
+                aria-label={ctx.plural("view.comments", openComments().length)}
+                class="flex max-h-40 shrink-0 flex-col divide-y divide-v2-border-border-base overflow-y-auto border-b border-v2-border-border-base bg-v2-background-bg-layer-01"
+              >
+                <For each={openComments()}>
+                  {(item) => {
+                    const older = () => item.version !== current().version
+
+                    return (
+                      <li
+                        data-slot="artifacts-comment-row"
+                        data-older={older() ? "" : undefined}
+                        class="flex items-start gap-2 px-3 py-2 text-[12px]"
+                      >
+                        <div class="min-w-0 flex-1">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="truncate font-[family-name:var(--font-family-mono)] text-v2-text-text-muted">
+                              {item.target.kind === "element"
+                                ? item.target.selector || item.target.label
+                                : item.target.label}
+                            </span>
+                            <Show
+                              when={older()}
+                              fallback={
+                                <span class="text-v2-text-text-faint">
+                                  {ctx.t("view.commentVersion", { version: item.version })}
+                                </span>
+                              }
+                            >
+                              <button
+                                type="button"
+                                class="rounded-[4px] border border-v2-border-border-base px-1.5 py-0.5 text-[11px] text-v2-text-text-muted hover:text-v2-text-text-base"
+                                onClick={() => setPinned(item.version)}
+                              >
+                                {ctx.t("view.commentOlder", { version: item.version })}
+                              </button>
+                            </Show>
+                          </div>
+                          <p class="mt-0.5 text-[13px] text-v2-text-text-base">{item.comment}</p>
+                        </div>
+                        <Button size="small" variant="neutral" onClick={() => props.onResolveComment(item.id)}>
+                          {ctx.t("view.commentResolve")}
+                        </Button>
+                      </li>
+                    )
+                  }}
+                </For>
+              </ul>
+            </Show>
 
             <Show when={pinned()}>
               {(version) => (
@@ -450,16 +701,28 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
 }
 
 function ToolbarButton(props: {
-  icon: "arrow-left" | "refresh" | "code" | "eye" | "check" | "copy" | "download" | "square-arrow-top-right" | "trash"
+  icon:
+    | "arrow-left"
+    | "select-element"
+    | "refresh"
+    | "code"
+    | "eye"
+    | "check"
+    | "copy"
+    | "download"
+    | "square-arrow-top-right"
+    | "trash"
   label: string
+  pressed?: boolean
   onClick: () => void
 }) {
   return (
     <Tooltip placement="bottom" value={props.label}>
       <IconButton
         icon={<Icon name={props.icon} size="small" />}
-        variant="ghost-muted"
+        variant={props.pressed ? "neutral" : "ghost-muted"}
         aria-label={props.label}
+        aria-pressed={props.pressed}
         onClick={() => props.onClick()}
       />
     </Tooltip>
