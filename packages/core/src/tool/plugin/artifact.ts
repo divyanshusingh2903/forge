@@ -119,7 +119,8 @@ export const Plugin = {
 
         editor.add({
           name: "artifact_update",
-          description: "Replace an existing artifact's files at the same ID and URL.",
+          description:
+            "Replace an existing artifact's files while keeping its ID, URL, and version history. Always use artifact_update instead of artifact_create when revising an artifact, and call artifact_read first before editing an artifact this session did not create.",
           input: UpdateToolInput,
           output: Artifact.Info,
           options: { namespace: "opencode", codemode: true },
@@ -173,7 +174,9 @@ function renderCreateDescription(artifacts: Artifact.Interface) {
   return artifacts.prompts().pipe(
     Effect.map(({ defaultProvider, others }) => {
       const lines = [
-        "Publish a new artifact to the default artifact provider or a named override.",
+        "Publish a new HTML artifact to the default artifact provider or a named override.",
+        "Use artifacts when a dedicated page reads better than chat text (explainers, diagrams, ledgers, trackers, dashboards, interactive demos, reports); do not create artifacts for short answers or code that belongs in the repository.",
+        "Authoring rules: prefer one self-contained index.html; define CSS color tokens with @media (prefers-color-scheme: dark) and an explicit body background; keep layouts readable at narrow widths (~360px) with no horizontal page scroll; load external scripts only from pinned versions on cdnjs, jsDelivr, or unpkg; never rely on localStorage or cookies (opaque sandboxed origin); set a short <title>; keep total size under 5 MB. Load the `artifacts` skill for starter skeletons.",
         `Default provider (${defaultProvider.id} [${defaultProvider.capabilities.join(", ")}]): ${defaultProvider.prompt}`,
       ]
       if (others.length > 0) {

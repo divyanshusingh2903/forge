@@ -99,6 +99,7 @@ import { CommandPlugin } from "./command.js"
 import { IdentityPlugin } from "./identity.js"
 import { ForgeModePlugin } from "./forge-mode.js"
 import { ForgeMcpPlugin } from "./forge-mcp.js"
+import { ForgeArtifactsPlugin } from "./forge-artifacts.js"
 import { ForgeChaptersPlugin } from "./forge-chapters.js"
 import { ForgeMemoryPlugin } from "./forge-memory.js"
 import { LinkPreview } from "../link-preview.js"
@@ -252,6 +253,7 @@ const pre = [
   GoalPlugin.Plugin,
   ForgePullRequestsPlugin.Plugin,
   ForgeChaptersPlugin.Plugin,
+  ForgeArtifactsPlugin.Plugin,
   SkillPlugin.Plugin,
   VcsHgPlugin.Plugin,
   ModelsDevPlugin,
