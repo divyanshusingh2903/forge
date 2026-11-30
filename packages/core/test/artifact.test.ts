@@ -334,4 +334,103 @@ describe("experimental.artifacts service and tools", () => {
       }).pipe(Effect.provide(buildLayer([true], dir)))
     }),
   )
+
+  it.live("attaches display metadata on artifact_create and artifact_update for code mode calls", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-artifact-display-")).path
+
+      yield* Effect.gen(function* () {
+        const registry = yield* Tool.Service
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({
+          location: Location.Ref.make({ directory: AbsolutePath.make(dir) }),
+        })
+
+        yield* registerToolPlugin(ArtifactTools.Plugin, {
+          event: { subscribe: () => Stream.never },
+        })
+
+        const decodeToolCalls = Schema.decodeUnknownSync(
+          Schema.Struct({
+            toolCalls: Schema.Array(
+              Schema.Struct({
+                tool: Schema.String,
+                status: Schema.String,
+                display: Schema.optionalKey(
+                  Schema.Struct({
+                    id: Artifact.ID,
+                    title: Schema.String,
+                    version: Schema.Number,
+                    provider: Schema.String,
+                    url: Schema.String,
+                  }),
+                ),
+              }),
+            ),
+          }),
+        )
+
+        const created = yield* executeTool(registry, {
+          sessionID: session.id,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-codemode-create",
+            name: "execute",
+            input: {
+              code: `return await tools.opencode.artifact_create(${JSON.stringify({
+                title: "Direct Demo",
+                files: { "index.html": "<h1>v1</h1>" },
+              })})`,
+            },
+          },
+        })
+        expect(created.status).toBe("completed")
+        if (created.status !== "completed") return
+        const createdCall = decodeToolCalls(created.metadata).toolCalls[0]
+        expect(createdCall?.tool).toBe("opencode.artifact_create")
+        expect(createdCall?.display).toMatchObject({
+          title: "Direct Demo",
+          version: 1,
+          provider: "local",
+        })
+        const artifactID = createdCall?.display?.id
+        expect(artifactID).toBeDefined()
+        if (!artifactID) return
+        expect(createdCall?.display?.url).toBe(`/api/experimental/artifacts/${encodeURIComponent(artifactID)}/view/`)
+
+        const updated = yield* executeTool(registry, {
+          sessionID: session.id,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-codemode-update",
+            name: "execute",
+            input: {
+              code: `return await tools.opencode.artifact_update(${JSON.stringify({
+                id: artifactID,
+                title: "Direct Demo v2",
+                files: { "index.html": "<h1>v2</h1>" },
+              })})`,
+            },
+          },
+        })
+        expect(updated.status).toBe("completed")
+        if (updated.status !== "completed") return
+        expect(decodeToolCalls(updated.metadata).toolCalls).toEqual([
+          {
+            tool: "opencode.artifact_update",
+            status: "completed",
+            display: {
+              id: artifactID,
+              title: "Direct Demo v2",
+              version: 2,
+              provider: "local",
+              url: `/api/experimental/artifacts/${encodeURIComponent(artifactID)}/view/`,
+            },
+          },
+        ])
+      }).pipe(Effect.provide(buildLayer([true], dir)))
+    }),
+  )
 })

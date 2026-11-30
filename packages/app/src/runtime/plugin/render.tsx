@@ -1,11 +1,13 @@
 import { createMemo, ErrorBoundary, For, onMount, Show, untrack, type JSX, type ParentProps } from "solid-js"
 import { Portal } from "solid-js/web"
+import { ArtifactsProvider } from "@opencode/session-ui/context/artifacts"
 import { MarkdownProvider, useMarkdown } from "@opencode/session-ui/context/markdown"
 import { MessageActionsProvider } from "@opencode/session-ui/context/message-actions"
 import { SourcesProvider } from "@opencode/session-ui/context/sources"
 import { sourcesExperiment } from "@opencode/session-ui/sources/experiment"
 import { Style, type MountedSession } from "@opencode/plugin/gui"
 import {
+  BuiltinArtifactActions,
   BuiltinCodeBlockAction,
   BuiltinMessageAction,
   BuiltinSlot,
@@ -116,6 +118,8 @@ export function PluginLinks(props: ParentProps<{ session: MountedSession; active
     })),
   )
 
+  const artifactActions = createMemo(() => host.items(BuiltinArtifactActions)[0]?.value)
+
   // Checks untracked: markdown calls this inside its render effect, which must not follow the routed session.
   const localFileExists = createLinkCheck(
     () => props.active !== false,
@@ -134,7 +138,16 @@ export function PluginLinks(props: ParentProps<{ session: MountedSession; active
         icons={sourcesExperiment.icons}
         onOpen={(from) => void host.links.open({ href: from, origin: "sources", session: props.session })}
       >
-        <MessageActionsProvider actions={messageActions()}>{props.children}</MessageActionsProvider>
+        <ArtifactsProvider
+          status={(artifactID) => artifactActions()?.status({ session: props.session, artifactID }) ?? "unavailable"}
+          onOpen={
+            artifactActions()
+              ? (artifactID, version) => artifactActions()?.open({ session: props.session, artifactID, version })
+              : undefined
+          }
+        >
+          <MessageActionsProvider actions={messageActions()}>{props.children}</MessageActionsProvider>
+        </ArtifactsProvider>
       </SourcesProvider>
     </MarkdownProvider>
   )

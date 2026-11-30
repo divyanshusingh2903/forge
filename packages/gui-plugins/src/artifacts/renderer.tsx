@@ -4,14 +4,19 @@ import { Icon } from "@opencode/ui/icon"
 import {
   Command,
   createKeyed,
+  LinkHandler,
   MenuItem,
   Panel,
   SettingsPage,
+  type Link,
   type MountedSession,
   type PanelTab,
   type Plugin,
+  type SessionRef,
 } from "@opencode/plugin/gui"
+import { BuiltinArtifactActions } from "@opencode/plugin/gui/builtin"
 import type { ArtifactInfo } from "@opencode/client/promise"
+import { parseArtifactViewHref } from "./href"
 import type ArtifactsDefinition from "./index"
 
 /** The panel's id, which is also the narrow-screen view's tab id. */
@@ -38,11 +43,38 @@ const setup: Plugin.Setup<typeof ArtifactsDefinition> = (ctx) => {
   const sessions = ctx.sessions
   const layout = ctx.layout
   const [states, setStates] = createStore<Record<string, SessionArtifacts>>({})
-  const state = (session: MountedSession) => states[session.key] ?? unknown
-  const find = (session: MountedSession, id: string) => state(session).items.find((item) => item.id === id)
+  const [pinned, setPinned] = createStore<Record<string, number | undefined>>({})
+  const [mobileSelected, setMobileSelected] = createStore<Record<string, string | undefined>>({})
+  const pendingLoads = new Map<string, Promise<void>>()
+  const state = (session: SessionRef) => states[session.key] ?? unknown
+  const find = (session: SessionRef, id: string) => state(session).items.find((item) => item.id === id)
+  const pinKey = (session: SessionRef, id: string) => `${session.key}\u0000${id}`
 
-  const open = (session: MountedSession, tab: string) =>
+  const setPinnedVersion = (session: SessionRef, id: string, version: number | undefined) => {
+    const latest = find(session, id)?.version
+    const next = version === undefined || (latest !== undefined && version === latest) ? undefined : version
+    setPinned(pinKey(session, id), next)
+  }
+
+  const open = (session: SessionRef, tab: string) =>
     layout.open(`${ctx.id}:${tab}`, session, layout.narrow() ? undefined : { tab: "select" })
+
+  const openArtifact = (session: SessionRef, id: string, version?: number) => {
+    setPinnedVersion(session, id, version)
+
+    if (layout.narrow()) setMobileSelected(session.key, id)
+    open(session, id)
+  }
+
+  const sessionFor = (link: Link) => {
+    const current = sessions.current()
+
+    if (!link.session) return current
+
+    if (current?.key === link.session.key) return current
+
+    return sessions.list().find((item) => item.key === link.session?.key)
+  }
 
   // Loads the routed session's artifacts, then follows their events. It runs again when another session is routed,
   // the session moves, or its server reconnects, since events published meanwhile were missed.
@@ -67,7 +99,7 @@ const setup: Plugin.Setup<typeof ArtifactsDefinition> = (ctx) => {
         loading.active = true
         loading.stale = false
 
-        return session.server.client.experimental.artifacts
+        const request = session.server.client.experimental.artifacts
           .list({ sessionID: session.id, location: { directory: session.directory } }, { signal: controller.signal })
           .then(
             (result) => {
@@ -85,6 +117,13 @@ const setup: Plugin.Setup<typeof ArtifactsDefinition> = (ctx) => {
               if (cause instanceof Error && cause.name === "ForbiddenError") setStates(key, { enabled: false, items: [] })
             },
           )
+          .finally(() => {
+            if (pendingLoads.get(key) === request) pendingLoads.delete(key)
+          })
+
+        pendingLoads.set(key, request)
+
+        return request
       }
 
       void load()
@@ -110,6 +149,9 @@ const setup: Plugin.Setup<typeof ArtifactsDefinition> = (ctx) => {
           if (details.type === "artifact.item.deleted" && details.data.sessionID === session.id) {
             const removed = details.data.artifactID
             loading.stale = loading.active
+            setPinned(pinKey(session, removed), undefined)
+
+            if (mobileSelected[key] === removed) setMobileSelected(key, undefined)
             setStates(key, (current) => ({
               enabled: current?.enabled,
               items: (current?.items ?? []).filter((item) => item.id !== removed),
@@ -119,6 +161,49 @@ const setup: Plugin.Setup<typeof ArtifactsDefinition> = (ctx) => {
       )
     },
   )
+
+  ctx.add(BuiltinArtifactActions, {
+    status: ({ session, artifactID }) => {
+      const current = state(session)
+
+      if (current.enabled === undefined) return "unknown"
+
+      if (current.enabled === false) return "unavailable"
+
+      return find(session, artifactID) ? "available" : "deleted"
+    },
+    open: ({ session, artifactID, version }) => openArtifact(session, artifactID, version),
+  })
+
+  ctx.add(LinkHandler, {
+    priority: 10,
+    match: (link) => {
+      const session = sessionFor(link)
+
+      if (!session || state(session).enabled === false) return false
+
+      return parseArtifactViewHref(link.href, session.server.url) !== undefined
+    },
+    exists: (link) => {
+      const session = sessionFor(link)
+      const parsed = session ? parseArtifactViewHref(link.href, session.server.url) : undefined
+
+      if (!session || !parsed) return false
+      const check = () => state(session).enabled === true && !!find(session, parsed.id)
+
+      if (state(session).enabled !== undefined) return check()
+      const pending = pendingLoads.get(session.key)
+
+      return pending ? pending.then(check, () => false) : false
+    },
+    open: (link) => {
+      const session = sessionFor(link)
+      const parsed = session ? parseArtifactViewHref(link.href, session.server.url) : undefined
+
+      if (!session || !parsed || state(session).enabled === false) return
+      openArtifact(session, parsed.id, parsed.version)
+    },
+  })
 
   ctx.add(Command, (): Command | undefined => {
     const session = sessions.current()
@@ -235,7 +320,14 @@ const setup: Plugin.Setup<typeof ArtifactsDefinition> = (ctx) => {
           items={() => state(props.session).items}
           loaded={() => state(props.session).enabled !== undefined}
           find={(id) => find(props.session, id)}
-          onOpen={(id) => open(props.session, id)}
+          pinned={(id) => pinned[pinKey(props.session, id)]}
+          onPin={(id, version) => setPinnedVersion(props.session, id, version)}
+          mobileSelected={() => mobileSelected[props.session.key]}
+          onMobileSelect={(id) => {
+            if (id) setPinnedVersion(props.session, id, undefined)
+            setMobileSelected(props.session.key, id)
+          }}
+          onOpen={(id) => openArtifact(props.session, id)}
           onDeleted={(id) => layout.close(`${ctx.id}:${id}`, props.session)}
         />
       </Suspense>

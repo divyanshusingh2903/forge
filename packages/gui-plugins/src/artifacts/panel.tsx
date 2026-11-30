@@ -22,6 +22,10 @@ type Props = {
   /** The server answered at least once, so a missing artifact is known to be gone. */
   loaded: () => boolean
   find: (id: string) => ArtifactInfo | undefined
+  pinned: (id: string) => number | undefined
+  onPin: (id: string, version: number | undefined) => void
+  mobileSelected: () => string | undefined
+  onMobileSelect: (id: string | undefined) => void
   onOpen: (id: string) => void
   onDeleted: (id: string) => void
 }
@@ -33,11 +37,20 @@ export default function ArtifactsPane(props: Props) {
   if (!props.mobile) return <ArtifactList {...props} />
 
   // The narrow-screen view has no tab strip, so it opens an artifact in place with a way back.
-  const [selected, setSelected] = createSignal<string>()
-
   return (
-    <Show when={selected()} keyed fallback={<ArtifactList {...props} onOpen={setSelected} />}>
-      {(id) => <ArtifactView {...props} artifactID={id} onBack={() => setSelected(undefined)} onDeleted={() => setSelected(undefined)} />}
+    <Show
+      when={props.mobileSelected()}
+      keyed
+      fallback={<ArtifactList {...props} onOpen={(id) => props.onMobileSelect(id)} />}
+    >
+      {(id) => (
+        <ArtifactView
+          {...props}
+          artifactID={id}
+          onBack={() => props.onMobileSelect(undefined)}
+          onDeleted={() => props.onMobileSelect(undefined)}
+        />
+      )}
     </Show>
   )
 }
@@ -91,8 +104,16 @@ function ArtifactView(props: Props & { artifactID: string; onBack?: () => void }
   const info = () => props.find(props.artifactID)
   const client = () => props.session().server.client.experimental.artifacts
   const location = () => ({ directory: props.session().directory })
+
   // The version shown; undefined follows the latest, so a republish shows at once.
-  const [pinned, setPinned] = createSignal<number>()
+  const pinned = () => {
+    const value = props.pinned(props.artifactID)
+    const latest = info()?.version
+
+    return value !== undefined && (latest === undefined || value !== latest) ? value : undefined
+  }
+
+  const setPinned = (version: number | undefined) => props.onPin(props.artifactID, version)
   const [mode, setMode] = createSignal<"page" | "source">("page")
   const [reloads, setReloads] = createSignal(0)
   const [copied, setCopied] = createSignal(false)

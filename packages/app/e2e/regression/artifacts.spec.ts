@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
-import type { ArtifactID, OpenCodeEvent, SessionID } from "@opencode/client/promise"
-import { REMOTE_SERVER, project, provider, seed, session, sessionHref } from "../utils/app"
+import type { ArtifactID, OpenCodeEvent, SessionID, SessionMessageInfo } from "@opencode/client/promise"
+import { REMOTE_SERVER, pageMessagesFrom, project, provider, seed, session, sessionHref } from "../utils/app"
 import { mockOpenCodeServer, type MockArtifact } from "../utils/mock-server"
 import { onMac } from "../utils/platform"
 import { APP_READY_TIMEOUT, expectSessionTitle } from "../utils/waits"
@@ -338,4 +338,160 @@ test("password-protected server renders multi-file artifacts and pinned versions
     /\/api\/experimental\/artifacts\/art_bundle\/versions\/1\/view\/t\/tok_art_bundle_1\//,
   )
   await expect(frame.locator("#out")).toHaveText("loaded-from-js:v1")
+})
+
+test("transcript cards and markdown view links open artifacts at their version and update live when deleted", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const sessionID = "ses_artifactcards"
+  const artifactID = "art_cards"
+
+  const items: MockArtifact[] = [
+    {
+      id: artifactID,
+      sessionID,
+      title: "Interactive Chart",
+      created: 1_700_000_001_000,
+      updated: 1_700_000_002_000,
+      versions: [
+        {
+          version: 1,
+          title: "Interactive Chart",
+          entry: "index.html",
+          files: { "index.html": artifactHtml("Chart Version 1") },
+          created: 1_700_000_001_000,
+        },
+        {
+          version: 2,
+          title: "Interactive Chart",
+          entry: "index.html",
+          files: { "index.html": artifactHtml("Chart Version 2") },
+          created: 1_700_000_002_000,
+        },
+      ],
+    },
+  ]
+
+  const messages: SessionMessageInfo[] = [
+    { id: "msg_user_cards", type: "user", time: { created: 1_700_000_000_000 }, text: "Build an interactive chart" },
+    {
+      id: "msg_assistant_cards",
+      type: "assistant",
+      agent: "build",
+      model: { id: "claude-opus-4-6", providerID: "opencode" },
+      time: { created: 1_700_000_001_000, completed: 1_700_000_003_000 },
+      content: [
+        {
+          type: "tool",
+          id: "part_create_exec",
+          name: "execute",
+          time: { created: 1_700_000_001_000, completed: 1_700_000_001_500 },
+          state: {
+            status: "completed",
+            input: { code: "return await tools.opencode.artifact_create(...)" },
+            content: [{ type: "text", text: JSON.stringify({ id: artifactID, title: "Interactive Chart", version: 1 }) }],
+            metadata: {
+              toolCalls: [
+                {
+                  tool: "opencode.artifact_create",
+                  status: "completed",
+                  input: { title: "Interactive Chart" },
+                  display: {
+                    id: artifactID,
+                    title: "Interactive Chart",
+                    version: 1,
+                    provider: "local",
+                    url: `/api/experimental/artifacts/${artifactID}/view/`,
+                  },
+                },
+              ],
+            },
+          },
+        },
+        {
+          type: "tool",
+          id: "part_update_exec",
+          name: "execute",
+          time: { created: 1_700_000_002_000, completed: 1_700_000_002_500 },
+          state: {
+            status: "completed",
+            input: { code: "return await tools.opencode.artifact_update(...)" },
+            content: [{ type: "text", text: JSON.stringify({ id: artifactID, title: "Interactive Chart", version: 2 }) }],
+            metadata: {
+              toolCalls: [
+                {
+                  tool: "opencode.artifact_update",
+                  status: "completed",
+                  input: { id: artifactID, title: "Interactive Chart" },
+                  display: {
+                    id: artifactID,
+                    title: "Interactive Chart",
+                    version: 2,
+                    provider: "local",
+                    url: `/api/experimental/artifacts/${artifactID}/view/`,
+                  },
+                },
+              ],
+            },
+          },
+        },
+        {
+          type: "text",
+          text: `Open [latest chart](/api/experimental/artifacts/${artifactID}/view/) or [first draft](/api/experimental/artifacts/${artifactID}/versions/1/view/).`,
+        },
+      ],
+    },
+  ]
+
+  await openSession(page, {
+    name: "ArtifactCards",
+    artifacts: { items },
+    pageMessages: pageMessagesFrom({ [sessionID]: messages }),
+  })
+
+  const cards = page.locator('[data-component="artifact-card"]')
+  await expect(cards).toHaveCount(2)
+  await expect(cards.nth(0)).toContainText("Interactive Chart")
+  await expect(cards.nth(0)).toContainText("Created")
+  await expect(cards.nth(0)).toContainText("v1")
+  await expect(cards.nth(1)).toContainText("Interactive Chart")
+  await expect(cards.nth(1)).toContainText("Updated")
+  await expect(cards.nth(1)).toContainText("v2")
+
+  // Clicking Open on the v1 card opens the artifact tab pinned to version 1.
+  await cards.nth(0).getByRole("button", { name: "Open Interactive Chart (v1)" }).click()
+  const panel = page.locator("#review-panel")
+  const artifactTab = panel.getByRole("tab", { name: "Interactive Chart", exact: true })
+  await expect(artifactTab).toHaveAttribute("aria-selected", "true")
+  await expect(panel.getByText("You are viewing version 1. The latest is version 2.", { exact: true })).toBeVisible()
+  const frame = panel.frameLocator('iframe[title="Interactive Chart"]')
+  await expect(frame.getByRole("heading", { name: "Chart Version 1" })).toBeVisible()
+
+  // Clicking Open on the v2 card switches the same tab to version 2 (latest).
+  await cards.nth(1).getByRole("button", { name: "Open Interactive Chart (v2)" }).click()
+  await expect(panel.getByText("You are viewing version 1.", { exact: false })).toHaveCount(0)
+  await expect(frame.getByRole("heading", { name: "Chart Version 2" })).toBeVisible()
+
+  // Links to artifact view routes open the same tab at the linked version via LinkHandler.
+  await page.getByRole("link", { name: "first draft", exact: true }).click()
+  await expect(panel.getByText("You are viewing version 1. The latest is version 2.", { exact: true })).toBeVisible()
+  await expect(frame.getByRole("heading", { name: "Chart Version 1" })).toBeVisible()
+
+  await page.getByRole("link", { name: "latest chart", exact: true }).click()
+  await expect(panel.getByText("You are viewing version 1.", { exact: false })).toHaveCount(0)
+  await expect(frame.getByRole("heading", { name: "Chart Version 2" })).toBeVisible()
+
+  // Deleting the artifact flips both transcript cards to Deleted and removes their Open actions.
+  await panel.getByRole("button", { name: "Delete artifact", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click()
+
+  await expect(artifactTab).toHaveCount(0)
+  await expect(cards.nth(0)).toHaveAttribute("data-deleted", "")
+  await expect(cards.nth(0)).toContainText("Deleted")
+  await expect(cards.nth(0).getByRole("button")).toHaveCount(0)
+  await expect(cards.nth(1)).toHaveAttribute("data-deleted", "")
+  await expect(cards.nth(1)).toContainText("Deleted")
+  await expect(cards.nth(1).getByRole("button")).toHaveCount(0)
 })

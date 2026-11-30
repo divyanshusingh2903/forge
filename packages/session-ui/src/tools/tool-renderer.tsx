@@ -24,6 +24,7 @@ import { Dynamic } from "solid-js/web"
 import { type SessionSummary, useData } from "../context"
 import { useFileComponent } from "@opencode/ui/context/file"
 import { type UiI18n, useI18n } from "@opencode/ui/context/i18n"
+import { ArtifactCard } from "../components/artifact-card"
 import { BasicTool, GenericTool } from "../components/basic-tool"
 import { FileIcon } from "@opencode/ui/file-icon"
 import { Icon } from "@opencode/ui/icon"
@@ -52,11 +53,13 @@ import type {
   SessionMessageShell,
 } from "@opencode/client/promise"
 import {
+  artifactToolCard,
   currentToolError,
   currentToolGroupedRead,
   currentToolInput,
   currentToolMetadata,
   currentToolOutput,
+  executeArtifactCards,
   executeToolCallArgs,
   executeToolCalls,
   executeToolSubtitle,
@@ -136,6 +139,7 @@ const toolInput = Schema.decodeUnknownSync(
     newString: optional(Schema.String),
     content: optional(Schema.String),
     id: optional(Schema.String),
+    title: optional(Schema.String),
     name: optional(Schema.String),
     questions: optional(Schema.Array(Schema.Unknown)),
   }).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some({})))),
@@ -2154,6 +2158,7 @@ ToolRegistry.register({
     const dialog = useDialog()
     const pending = () => props.status === "streaming" || props.status === "running"
     const calls = createMemo(() => executeToolCalls(props.metadata))
+    const artifactCards = createMemo(() => executeArtifactCards(props.metadata))
 
     const approvals = createMemo(() =>
       (props.permissions ?? []).flatMap((request) => {
@@ -2197,54 +2202,65 @@ ToolRegistry.register({
       ))
 
     return (
-      <BasicTool
-        {...props}
-        icon="console"
-        rail={false}
-        hasContent={calls().length > 0 || !!error() || !!output()}
-        compact
-        allowOpenWhilePending
-        trigger={(open) => (
-          <div data-slot="basic-tool-tool-info-structured">
-            <div data-slot="basic-tool-tool-info-main">
-              <span data-slot="basic-tool-tool-title">
-                <TextShimmer text={i18n.t("ui.tool.execute")} active={pending()} />
-              </span>
-              <Show when={!open() && subtitle()}>
-                {(text) => <ShellSubmessage text={text()} animate={sawPending} />}
-              </Show>
+      <>
+        <BasicTool
+          {...props}
+          icon="console"
+          rail={false}
+          hasContent={calls().length > 0 || !!error() || !!output()}
+          compact
+          allowOpenWhilePending
+          trigger={(open) => (
+            <div data-slot="basic-tool-tool-info-structured">
+              <div data-slot="basic-tool-tool-info-main">
+                <span data-slot="basic-tool-tool-title">
+                  <TextShimmer text={i18n.t("ui.tool.execute")} active={pending()} />
+                </span>
+                <Show when={!open() && subtitle()}>
+                  {(text) => <ShellSubmessage text={text()} animate={sawPending} />}
+                </Show>
+              </div>
             </div>
+          )}
+          action={
+            viewable() ? (
+              <Tooltip value={i18n.t("ui.tool.execute.viewCode")} placement="top">
+                <IconButton
+                  icon={<Icon name="code-slash" size="small" />}
+                  size="normal"
+                  variant="ghost"
+                  aria-label={i18n.t("ui.tool.execute.viewCode")}
+                  aria-haspopup="dialog"
+                  onClick={openDetails}
+                />
+              </Tooltip>
+            ) : undefined
+          }
+        >
+          <div data-component="execute-tool-calls">
+            <Index each={calls()}>
+              {(call, index) => (
+                <ExecuteCallRow
+                  call={call()}
+                  error={index === owner() ? error() : undefined}
+                  approvalPending={call().status === "running" && approvals().includes(call().tool)}
+                />
+              )}
+            </Index>
+            <Show when={owner() === -1 && error()}>{(text) => <ExecuteCallRow error={text()} />}</Show>
+            <Show when={output()}>{(value) => <ExecuteOutputRow output={value()} />}</Show>
           </div>
-        )}
-        action={
-          viewable() ? (
-            <Tooltip value={i18n.t("ui.tool.execute.viewCode")} placement="top">
-              <IconButton
-                icon={<Icon name="code-slash" size="small" />}
-                size="normal"
-                variant="ghost"
-                aria-label={i18n.t("ui.tool.execute.viewCode")}
-                aria-haspopup="dialog"
-                onClick={openDetails}
-              />
-            </Tooltip>
-          ) : undefined
-        }
-      >
-        <div data-component="execute-tool-calls">
-          <Index each={calls()}>
-            {(call, index) => (
-              <ExecuteCallRow
-                call={call()}
-                error={index === owner() ? error() : undefined}
-                approvalPending={call().status === "running" && approvals().includes(call().tool)}
-              />
-            )}
-          </Index>
-          <Show when={owner() === -1 && error()}>{(text) => <ExecuteCallRow error={text()} />}</Show>
-          <Show when={output()}>{(value) => <ExecuteOutputRow output={value()} />}</Show>
-        </div>
-      </BasicTool>
+        </BasicTool>
+        <Show when={artifactCards().length > 0}>
+          <div data-slot="execute-tool-artifacts">
+            <For each={artifactCards()}>
+              {(card) => (
+                <ArtifactCard id={card.id} title={card.title} version={card.version} action={card.action} />
+              )}
+            </For>
+          </div>
+        </Show>
+      </>
     )
   },
 })
@@ -3014,3 +3030,54 @@ ToolRegistry.register({
     )
   },
 })
+
+function renderArtifactTool(action: "created" | "updated") {
+  return (props: ToolProps) => {
+    const i18n = useI18n()
+    const running = () => props.status === "streaming" || props.status === "running"
+
+    const card = createMemo(() =>
+      running()
+        ? undefined
+        : artifactToolCard({
+            name: props.tool,
+            metadata: props.metadata,
+            output: props.output,
+          }),
+    )
+
+    const fallbackTitle = () => toolInput(props.input).title?.trim() || undefined
+
+    const pendingText = () =>
+      action === "created" ? i18n.t("ui.tool.artifact.creating") : i18n.t("ui.tool.artifact.updating")
+
+    return (
+      <Show
+        when={card()}
+        fallback={
+          <BasicTool
+            {...props}
+            icon="cube"
+            compact
+            trigger={{
+              title: pendingText(),
+              subtitle: fallbackTitle(),
+            }}
+          />
+        }
+      >
+        {(info) => (
+          <ArtifactCard id={info().id} title={info().title} version={info().version} action={info().action} />
+        )}
+      </Show>
+    )
+  }
+}
+
+ToolRegistry.register({ name: "artifact_create", render: renderArtifactTool("created") })
+
+ToolRegistry.register({ name: "opencode_artifact_create", render: renderArtifactTool("created") })
+
+ToolRegistry.register({ name: "artifact_update", render: renderArtifactTool("updated") })
+
+ToolRegistry.register({ name: "opencode_artifact_update", render: renderArtifactTool("updated") })

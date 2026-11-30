@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionMessageAssistantTool } from "@opencode/client/promise"
-import { currentToolError, currentToolInput, currentToolMetadata, currentToolOutput } from "./current-tool-state"
+import {
+  artifactToolCard,
+  currentToolError,
+  currentToolHasArtifactCard,
+  currentToolInput,
+  currentToolMetadata,
+  currentToolOutput,
+  executeArtifactCards,
+} from "./current-tool-state"
 
 const time = { created: 1 }
 
@@ -84,5 +92,89 @@ describe("current tool state", () => {
 
     expect(currentToolError(tool)).toBe("Command failed")
     expect(currentToolOutput(tool)).toBeUndefined()
+  })
+
+  test("extracts artifact cards for direct and execute create/update calls and ignores read/delete", () => {
+    const created = {
+      type: "tool",
+      id: "tool_create",
+      name: "opencode_artifact_create",
+      state: {
+        status: "completed",
+        input: { title: "Explainer" },
+        content: [{ type: "text", text: "Published Explainer (art_1 via local): /api/experimental/artifacts/art_1/view/" }],
+        metadata: { display: { id: "art_1", title: "Explainer", version: 1 } },
+      },
+      time,
+    } satisfies SessionMessageAssistantTool
+
+    const read = {
+      type: "tool",
+      id: "tool_read",
+      name: "opencode_artifact_read",
+      state: {
+        status: "completed",
+        input: { id: "art_1" },
+        content: [{ type: "text", text: "Explainer (art_1 · 1 files)" }],
+        metadata: {},
+      },
+      time,
+    } satisfies SessionMessageAssistantTool
+
+    const removed = {
+      type: "tool",
+      id: "tool_delete",
+      name: "opencode_artifact_delete",
+      state: {
+        status: "completed",
+        input: { id: "art_1" },
+        content: [{ type: "text", text: "Deleted art_1" }],
+        metadata: {},
+      },
+      time,
+    } satisfies SessionMessageAssistantTool
+
+    const execute = {
+      type: "tool",
+      id: "tool_exec",
+      name: "execute",
+      state: {
+        status: "completed",
+        input: { code: "return await tools.opencode.artifact_update(...)" },
+        content: [{ type: "text", text: "{}" }],
+        metadata: {
+          toolCalls: [
+            {
+              tool: "opencode.artifact_update",
+              status: "completed",
+              display: { id: "art_1", title: "Explainer v2", version: 2 },
+            },
+            {
+              tool: "opencode.artifact_create",
+              status: "error",
+              display: { id: "art_fail", title: "Broken", version: 1 },
+            },
+          ],
+        },
+      },
+      time,
+    } satisfies SessionMessageAssistantTool
+
+    expect(
+      artifactToolCard({
+        name: created.name,
+        metadata: currentToolMetadata(created),
+        output: currentToolOutput(created),
+      }),
+    ).toEqual({ id: "art_1", title: "Explainer", version: 1, action: "created" })
+
+    expect(executeArtifactCards(currentToolMetadata(execute))).toEqual([
+      { id: "art_1", title: "Explainer v2", version: 2, action: "updated" },
+    ])
+
+    expect(currentToolHasArtifactCard(created)).toBe(true)
+    expect(currentToolHasArtifactCard(execute)).toBe(true)
+    expect(currentToolHasArtifactCard(read)).toBe(false)
+    expect(currentToolHasArtifactCard(removed)).toBe(false)
   })
 })
