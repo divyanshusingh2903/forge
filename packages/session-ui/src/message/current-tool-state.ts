@@ -104,6 +104,93 @@ export function currentToolHasLoadedFiles(tool: SessionMessageAssistantTool) {
   return Array.isArray(loaded) && loaded.some((path) => typeof path === "string")
 }
 
+const decodeArtifactDisplay = Schema.decodeUnknownOption(
+  Schema.Struct({
+    id: Schema.String,
+    title: Schema.String,
+    version: Schema.Number,
+  }),
+)
+
+const decodeArtifactJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      version: Schema.optionalKey(Schema.Number),
+    }),
+  ),
+)
+
+export type ArtifactToolCard = {
+  readonly id: string
+  readonly title: string
+  readonly version: number
+  readonly action: "created" | "updated"
+}
+
+export function artifactToolAction(name: string): "created" | "updated" | undefined {
+  if (name === "artifact_create" || name === "opencode_artifact_create" || name === "opencode.artifact_create")
+    return "created"
+
+  if (name === "artifact_update" || name === "opencode_artifact_update" || name === "opencode.artifact_update")
+    return "updated"
+
+  return undefined
+}
+
+export function artifactCallCard(call: ExecuteToolCall): ArtifactToolCard | undefined {
+  if (call.status !== "completed") return undefined
+  const action = artifactToolAction(call.tool)
+
+  if (!action) return undefined
+  const display = Option.getOrUndefined(decodeArtifactDisplay(call.display))
+
+  if (!display) return undefined
+
+  return { id: display.id, title: display.title, version: display.version, action }
+}
+
+export function artifactToolCard(input: {
+  name: string
+  metadata: Record<string, unknown>
+  output?: string
+}): ArtifactToolCard | undefined {
+  const action = artifactToolAction(input.name)
+
+  if (!action) return undefined
+  const display = Option.getOrUndefined(decodeArtifactDisplay(input.metadata.display))
+
+  if (display) return { id: display.id, title: display.title, version: display.version, action }
+
+  if (!input.output) return undefined
+  const parsed = Option.getOrUndefined(decodeArtifactJson(input.output))
+
+  if (parsed) return { id: parsed.id, title: parsed.title, version: parsed.version ?? 1, action }
+
+  const match = /^(?:Published|Updated) (.+?) \((art_[A-Za-z0-9_-]+)/.exec(input.output.trim())
+
+  if (!match) return undefined
+
+  return { id: match[2], title: match[1], version: 1, action }
+}
+
+export function executeArtifactCards(metadata: Record<string, unknown>): ArtifactToolCard[] {
+  return executeToolCalls(metadata).flatMap((call) => {
+    const card = artifactCallCard(call)
+
+    return card ? [card] : []
+  })
+}
+
+export function currentToolHasArtifactCard(tool: SessionMessageAssistantTool) {
+  if (tool.state.status !== "completed") return false
+
+  if (artifactToolAction(tool.name)) return true
+
+  return tool.name === "execute" && executeArtifactCards(currentToolMetadata(tool)).length > 0
+}
+
 export function readImagePath(input: Record<string, unknown>) {
   if (typeof input.path !== "string" || !/\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(input.path)) return
 

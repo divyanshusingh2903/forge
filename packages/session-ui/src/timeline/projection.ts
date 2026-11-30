@@ -13,6 +13,7 @@ import {
   currentContentDefaultOpen,
   currentToolFailed,
   currentToolGroupedRead,
+  currentToolHasArtifactCard,
   currentToolHasLoadedFiles,
 } from "../message/current-tool-state"
 import { TimelineRow, type PartGroup, type PartRef, type TimelineRowMap } from "./timeline-row"
@@ -1066,6 +1067,8 @@ function toolGroupType(
 ) {
   if (detail) {
     if (content.name === "question" && !currentToolFailed(content)) return undefined
+
+    if (currentToolHasArtifactCard(content)) return undefined
     const category = timelineCategory(content)!
 
     if (detail[category].placement === "grouped") return "context"
@@ -1079,7 +1082,8 @@ function toolGroupType(
     return undefined
   }
 
-  if (content.name === "question" || currentToolHasLoadedFiles(content)) return undefined
+  if (content.name === "question" || currentToolHasLoadedFiles(content) || currentToolHasArtifactCard(content))
+    return undefined
 
   if (content.state.status === "error") {
     if ((content.name === "shell" || content.name === "execute") && shellExpanded) return undefined

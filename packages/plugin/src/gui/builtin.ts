@@ -130,6 +130,41 @@ export interface BuiltinMessageAction {
  */
 export const BuiltinMessageAction = Registry.define<BuiltinMessageAction>("experimental.message-action")
 
+/** Status of an artifact referenced by a transcript card. */
+export type ArtifactCardStatus = "available" | "deleted" | "unavailable" | "unknown"
+
+/**
+ * Experimental bridge between transcript artifact cards and the `artifacts` GUI plugin. The host owns the card, never
+ * plugin row components.
+ */
+export interface BuiltinArtifactActions {
+  /** Whether the artifact still exists in the session. Reactive. @param input - Owning session and artifact ID. */
+  status(input: {
+    /** Owning session. */
+    readonly session: MountedSession
+    /** The artifact referenced by the card. */
+    readonly artifactID: string
+  }): ArtifactCardStatus
+  /** Opens or selects the artifact in the Artifacts panel, optionally pinned to a version. @param input - Target artifact and version. */
+  open(input: {
+    /** Owning session. */
+    readonly session: MountedSession
+    /** The artifact to open. */
+    readonly artifactID: string
+    /** Specific version to view; omit to follow the latest version. */
+    readonly version?: number
+  }): void
+}
+
+/**
+ * Experimental built-in artifact card actions. Withdrawn with the contributing plugin.
+ * @example
+ * ```ts
+ * ctx.add(BuiltinArtifactActions, actions)
+ * ```
+ */
+export const BuiltinArtifactActions = Registry.define<BuiltinArtifactActions>("experimental.artifact-actions")
+
 /** A `PanelTab` with the fields only built-ins set. */
 export interface BuiltinPanelTab extends PanelTab {
   /**

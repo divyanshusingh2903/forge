@@ -87,6 +87,15 @@ export const Plugin = {
                 Effect.map((info) => ({
                   output: info,
                   content: `Published ${info.title} (${info.id} via ${info.provider}): ${info.url}`,
+                  metadata: {
+                    display: {
+                      id: info.id,
+                      title: info.title,
+                      version: info.version,
+                      provider: info.provider,
+                      url: info.url,
+                    },
+                  },
                 })),
                 Effect.mapError(failure),
               ),
@@ -126,6 +135,15 @@ export const Plugin = {
                 Effect.map((info) => ({
                   output: info,
                   content: `Updated ${info.title} (${info.id}): ${info.url}`,
+                  metadata: {
+                    display: {
+                      id: info.id,
+                      title: info.title,
+                      version: info.version,
+                      provider: info.provider,
+                      url: info.url,
+                    },
+                  },
                 })),
                 Effect.mapError(failure),
               ),
